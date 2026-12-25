@@ -149,7 +149,7 @@ pub fn name(v: &impl Debug) -> String {
 
 /// Rust quotes the text it stumbled over, and that may be anything. What went wrong is enough.
 fn discreet(said: &str) -> String {
-    let said = match said.find(" of `").or(said.find("; it is inside")) {
+    let said = match [" of `", "; it is inside"].iter().filter_map(|s| said.find(s)).min() {
         Some(i) => format!("{} (text left out)", &said[..i]),
         None => said.into(),
     };
@@ -292,7 +292,16 @@ mod tests {
         for f in [|| drop("żółw-482913"[1..].to_string()), || drop("482913"[..std::hint::black_box(99)].to_string())] {
             let e = std::panic::catch_unwind(f).unwrap_err();
             let said = e.downcast_ref::<String>().cloned().unwrap_or_default();
-            assert!(said.contains("482913") && !discreet(&said).contains("482913"), "{said}");
+            assert!(said.contains("byte index") && !discreet(&said).contains("482913"), "{said}");
+        }
+        // Older versions of Rust quote all of the text, newer ones the letter.
+        for said in [
+            "byte index 1 is not a char boundary; it is inside 'ż' (bytes 0..2) of `żółw-482913`",
+            "start byte index 1 is not a char boundary; it is inside 'ż' (bytes 0..2 of string)",
+            "byte index 99 is out of bounds of `482913`",
+        ] {
+            let told = discreet(said);
+            assert!(told.starts_with(&said[..10]) && !told.contains("482913") && !told.contains('ż'), "{told}");
         }
         assert_eq!(discreet("called `Option::unwrap()` on a `None` value"), "called `Option::unwrap()` on a `None` value");
         #[derive(Debug)]
