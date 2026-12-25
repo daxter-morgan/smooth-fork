@@ -1,5 +1,6 @@
 //! Reads calendars in iCalendar form and lists what happens between two days.
 use crate::date::{Date, DAY};
+use std::cell::Cell;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -10,6 +11,13 @@ pub struct Event {
     pub end: i64,
     pub all_day: bool,
 }
+
+/// A calendar comes from somebody else. However it is made, it gives no more events than this,
+const MOST: usize = 20_000;
+/// takes no more small steps to read, a second or so,
+const STEPS: usize = 50_000_000;
+/// and has no longer names.
+const LONGEST: usize = 500;
 
 #[derive(Default, Clone)]
 struct Raw {
@@ -26,6 +34,16 @@ struct Raw {
 
 fn unescape(s: &str) -> String {
     s.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
+}
+
+fn short(s: &str) -> String {
+    unescape(&s.chars().take(LONGEST).collect::<String>())
+}
+
+/// Use up some of the steps; `false` when none are left.
+fn spend(steps: &Cell<usize>, n: usize) -> bool {
+    steps.set(steps.get().saturating_sub(n));
+    steps.get() > 0
 }
 
 /// `20261224T150000Z`, `20261224T150000`, `20261224`. Returns local seconds and "is a whole day".
@@ -60,8 +78,8 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         }
         let Some(r) = cur.as_mut().filter(|_| nested == 0) else { continue };
         match name.as_str() {
-            "SUMMARY" => r.title = unescape(val),
-            "LOCATION" => r.place = unescape(val),
+            "SUMMARY" => r.title = short(val),
+            "LOCATION" => r.place = short(val),
             "DTSTART" => r.start = stamp(val, to_local),
             "DTEND" => r.end = stamp(val, to_local).map(|s| s.0),
             "RRULE" => r.rule = val.to_string(),
@@ -75,31 +93,38 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
     let moved: Vec<(String, i64)> = raws.iter().filter_map(|r| r.recurrence_id.map(|t| (r.uid.clone(), t))).collect();
     let (lo, hi) = (from.days() * DAY, to.days() * DAY);
     let mut out = Vec::new();
+    let steps = Cell::new(STEPS);
     for r in &raws {
+        if !spend(&steps, 1) || out.len() >= MOST {
+            break;
+        }
         let Some((start, all_day)) = r.start else { continue };
         if r.cancelled {
             continue;
         }
         let len = (r.end.unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
+        // `false` when there is no room for more.
         let mut push = |s: i64| {
+            let more = spend(&steps, r.skip.len() + moved.len());
             let gone = r.skip.contains(&s) || r.recurrence_id.is_none() && moved.iter().any(|m| m.0 == r.uid && m.1 == s);
-            if !gone && s < hi && (s + len > lo || s >= lo) {
+            if !gone && out.len() < MOST && s < hi && (s + len > lo || s >= lo) {
                 out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
             }
+            more && out.len() < MOST
         };
         if r.rule.is_empty() || r.recurrence_id.is_some() {
             push(start);
         } else {
-            repeat(&r.rule, start, lo - len, hi, to_local, &mut push);
+            repeat(&r.rule, start, lo - len, hi, to_local, &steps, &mut push);
         }
     }
     out.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
     out
 }
 
-fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, push: &mut dyn FnMut(i64)) {
+fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, steps: &Cell<usize>, push: &mut dyn FnMut(i64) -> bool) {
     let get = |k: &str| rule.split(';').find_map(|p| p.split_once('=').filter(|x| x.0 == k).map(|x| x.1));
-    let step = get("INTERVAL").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).max(1);
+    let step = get("INTERVAL").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000);
     let mut left = get("COUNT").and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX);
     let until = get("UNTIL").and_then(|v| stamp(v, to_local)).map(|(t, day)| if day { t + DAY - 1 } else { t }).unwrap_or(i64::MAX);
     let (d0, tod) = (Date::of(start), start.rem_euclid(DAY));
@@ -111,11 +136,13 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
                     let (n, d) = x.split_at_checked(x.len().checked_sub(2)?)?;
                     Some((n.parse().unwrap_or(0), names.iter().position(|m| *m == d)?))
                 })
+                .take(400)
                 .collect()
         })
         .unwrap_or_default();
-    let places: Vec<i64> = get("BYSETPOS").map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
+    let places: Vec<i64> = get("BYSETPOS").map(|v| v.split(',').filter_map(|n| n.parse().ok()).take(400).collect()).unwrap_or_default();
     let freq = get("FREQ").unwrap_or("");
+    let cost = 1 + if freq == "MONTHLY" { 31 * (by.len() + places.len()) } else { by.len() };
     let mut emit = |d: Date| -> bool {
         let t = d.days() * DAY + tod;
         if t < start {
@@ -125,13 +152,13 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
             return false;
         }
         left -= 1;
-        if t >= lo {
-            push(t);
-        }
-        true
+        t < lo || push(t)
     };
     // Bounded: 200 years of daily events.
     for i in 0..73_000i64 {
+        if !spend(steps, cost) {
+            break;
+        }
         let k = i * step;
         let go = match freq {
             "DAILY" => emit(d0.add(k)),
@@ -250,6 +277,29 @@ mod tests {
         assert_eq!(days("BYDAY=TU;BYSETPOS=2"), ["2026-12-08", "2027-01-12"], "the second Tuesday");
         assert_eq!(days("BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"), ["2026-12-31", "2027-01-29"], "the last working day");
         assert_eq!(days("BYDAY=SA,SU;BYSETPOS=1,-1;COUNT=3"), ["2026-12-05", "2026-12-27", "2027-01-02"]);
+    }
+    /// Made to fill the memory or to never end.
+    #[test]
+    fn a_hostile_calendar_has_limits() {
+        let (from, to) = (Date::new(2026, 12, 1), Date::new(2027, 12, 1));
+        let read = |t: &str| {
+            let since = std::time::Instant::now();
+            let e = events(t, from, to, &|x| x);
+            assert!(since.elapsed().as_secs() < 30, "{:?}", since.elapsed());
+            e
+        };
+        let daily = "BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20260101\nRRULE:FREQ=DAILY\nEND:VEVENT\n";
+        assert_eq!(read(&daily.repeat(2000)).len(), MOST);
+        let long = read(&daily.replace(":x", &format!(":{}", "ż".repeat(100_000))));
+        assert!(long.len() == 365 && long[0].title.chars().count() == LONGEST);
+        // Very old events, of which every single day is counted.
+        read(&"BEGIN:VEVENT\nDTSTART:18300101\nRRULE:FREQ=DAILY\nEND:VEVENT\n".repeat(20_000));
+        // Many exceptions for many days.
+        read(&format!("BEGIN:VEVENT\nDTSTART:20260101\nEXDATE:{}\nRRULE:FREQ=DAILY\nEND:VEVENT\n", "20200101,".repeat(20_000)).repeat(20));
+        read(&format!("BEGIN:VEVENT\nDTSTART:18300101\nRRULE:FREQ=MONTHLY;BYDAY={}\nEND:VEVENT\n", "1MO,".repeat(5000)).repeat(100));
+        for f in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+            read(&format!("BEGIN:VEVENT\nDTSTART:20240229\nRRULE:FREQ={f};INTERVAL=9223372036854775807\nEND:VEVENT"));
+        }
     }
     #[test]
     fn garbage_is_harmless() {

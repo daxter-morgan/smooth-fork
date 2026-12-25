@@ -1,10 +1,16 @@
+# A push to main whose version in Cargo.toml has no release yet makes one, with the messages of the commits as its text.
 name: release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -14,19 +20,84 @@ jobs:
         shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: The tag, the program and the changelog agree
+        with:
+          fetch-depth: 0
+      - name: Is this version new?
+        id: is
         run: |
-          v="${TAG#v}"
-          grep -qx "version = \"$v\"" Cargo.toml
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p smooth-shell
-      - name: It says what it should
-        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
-      # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" target/release/smooth.exe --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md
+          v=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -1)
+          test -n "$v"
+          tag="V${v%.0}"
+          if gh release view "$tag" > /dev/null 2>&1; then new=false; else new=true; fi
+          echo "$tag: new=$new"
+          { echo "VERSION=$v"; echo "TAG=$tag"; echo "SETUP=Smooth-Setup-$tag.exe"; } >> "$GITHUB_ENV"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+      - name: The text, from the commits
+        if: steps.is.outputs.new == 'true'
+        run: |
+          # The first release starts where the original project ended.
+          last=$(git describe --tags --abbrev=0 --match 'V*' --exclude "$TAG" 2>/dev/null || echo 7815378)
+          git log --no-merges --reverse --format=%H "$last..HEAD" > commits.txt
+          test -s commits.txt
+          while read -r c; do
+            text=$(git log -1 --format=%b "$c" | grep -viE '^(co-authored-by|signed-off-by):' || true)
+            if [ -n "${text//[[:space:]]/}" ]; then
+              { echo "## $(git log -1 --format=%s "$c")"; echo; echo "$text"; echo; } >> long.md
+            else
+              echo "- $(git log -1 --format=%s "$c")" >> short.md
+            fi
+          done < commits.txt
+          touch long.md short.md
+          { cat long.md
+            if [ -s short.md ]; then echo "## Also"; echo; cat short.md; echo; fi
+            echo "## Installing and updating"; echo
+            echo "Download \`$SETUP\` and open it. It checks its SHA-256 first, and updates an older version if there is one."
+          } > notes.md
+          cat notes.md
+
+      - name: Test
+        if: steps.is.outputs.new == 'true'
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          cargo test --workspace --locked
+
+      - name: Build
+        if: steps.is.outputs.new == 'true'
+        run: |
+          cargo build --release --locked -p smooth-shell
+          test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth $VERSION"
+          SMOOTH_PAYLOAD="$(cygpath -w "$PWD/target/release/smooth.exe")" cargo build --release --locked -p smooth-setup
+          mkdir out
+          cp target/release/smooth.exe target/release/smooth.pdb out/
+          cp target/release/smooth-setup.exe "out/$SETUP"
+          cd out && sha256sum --text * | tee ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .
+
+      - name: Try the installer
+        if: steps.is.outputs.new == 'true'
+        env:
+          SMOOTH_TEST: "1"
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          key='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth'
+          there="$(cygpath "$LOCALAPPDATA")/Programs/Smooth/smooth.exe"
+          echo "new"
+          "out/$SETUP" --quiet
+          cmp "$there" out/smooth.exe
+          echo "over an older one"
+          reg add "$key" /v DisplayVersion /d 0.4.1 /f
+          "out/$SETUP" --quiet
+          reg query "$key" /v DisplayVersion | grep -F "$VERSION"
+          echo "not over a newer one"
+          reg add "$key" /v DisplayVersion /d 99.0.0 /f
+          if "out/$SETUP" --quiet; then exit 1; fi
+          echo "not when it was changed"
+          python .github/damage.py "out/$SETUP" out/smooth.exe damaged.exe
+          if ./damaged.exe --check; then exit 1; fi
+          taskkill /F /IM smooth.exe || true
+
+      - name: Publish
+        if: steps.is.outputs.new == 'true'
+        run: gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "Smooth $TAG" --notes-file notes.md --latest

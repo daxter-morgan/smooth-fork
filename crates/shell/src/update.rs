@@ -4,7 +4,7 @@
 use crate::jobs::{Link, Msg};
 use crate::{guard, win};
 use smooth_core::i18n::tr;
-use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
+use smooth_core::release::{self, Memory, Release, LARGEST, REPO, UPDATES};
 use smooth_core::store;
 use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
@@ -51,6 +51,9 @@ fn gh(args: &[&str]) -> Option<Vec<u8>> {
 }
 
 pub fn look(link: &Link) {
+    if !UPDATES {
+        return;
+    }
     let link = link.clone();
     thread("update", move || {
         let path = format!("repos/{REPO}/releases/latest");
@@ -67,6 +70,9 @@ pub fn look(link: &Link) {
 
 /// Fetch it and put it in place. When that has worked, this program only has to end.
 pub fn fetch(link: &Link, r: Release, trial: bool) {
+    if !UPDATES {
+        return;
+    }
     let link = link.clone();
     thread("update", move || {
         let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));

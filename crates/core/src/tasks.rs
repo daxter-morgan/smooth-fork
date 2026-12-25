@@ -10,7 +10,8 @@ pub struct Task {
     pub pinned: bool,
 }
 
-/// `order` is the user's arrangement and survives between calls; new apps go to its end.
+/// `order` is the user's arrangement and survives between calls; new apps go to its end. Pinned apps always come
+/// before the others, open or not, so that a line can part the two.
 /// `windows` are `(window, app id)`, front to back.
 pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
     let mut seen = std::collections::HashSet::new();
@@ -29,7 +30,16 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
             order.push(id.clone());
         }
     }
+    order.sort_by_key(|id| !pins.contains(id));
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
+}
+
+/// How many of the first `shown` apps are left of the line between the pinned and the open ones. `None`: there is
+/// only one kind to see, and nothing to part.
+pub fn line(tasks: &[Task], shown: usize) -> Option<usize> {
+    let shown = &tasks[..shown.min(tasks.len())];
+    let pinned = shown.iter().take_while(|t| t.pinned).count();
+    (pinned > 0 && pinned < shown.len()).then_some(pinned)
 }
 
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
@@ -118,9 +128,26 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
     (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid))).then_some(&s.file)
 }
 
+/// Whether a program may be offered to be ended. Not this one, not the desktop, and nothing that Windows runs
+/// for itself: of what is in its folder, only programs with a window are the user's.
+pub fn may_end(exe: &str, own: &str, windows: &str, has_window: bool) -> bool {
+    let (exe, own) = (exe.to_lowercase(), own.to_lowercase());
+    let system = exe.strip_prefix(windows.to_lowercase().trim_end_matches('\\')).is_some_and(|r| r.starts_with('\\'));
+    exe.contains('\\') && exe != own && !exe.ends_with("\\explorer.exe") && (!system || has_window)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_itself_is_not_ended() {
+        let may = |exe: &str, window| may_end(exe, r"C:\Apps\smooth.exe", r"C:\Windows", window);
+        assert!(may(r"C:\Program Files\Mail\mail.exe", false) && may(r"C:\WindowsApps\x.exe", false));
+        assert!(may(r"C:\Windows\System32\notepad.exe", true) && !may(r"C:\WINDOWS\system32\svchost.exe", false));
+        for never in [r"C:\Windows\explorer.exe", r"c:\apps\Smooth.exe", "Registry", ""] {
+            assert!(!may(never, true), "{never}");
+        }
+    }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
     }
@@ -137,8 +164,28 @@ mod tests {
         // Moved by the user: the arrangement holds, a closed app leaves, a new pin finds its place.
         o = s(&["x", "a", "b", "y"]);
         let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[]);
-        assert_eq!(ids(&t), "xacb");
+        assert_eq!(ids(&t), "acbx");
         assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]))), "aby");
+    }
+    #[test]
+    fn a_pinned_app_stays_on_its_side_of_the_line() {
+        let (pins, w) = (s(&["a", "b"]), |ids: &[&str]| ids.iter().enumerate().map(|(i, id)| (i as isize + 1, id.to_string())).collect::<Vec<_>>());
+        let mut o = vec![];
+        let t = arrange(&mut o, &pins, &w(&["x", "y"]), &[]);
+        assert_eq!((ids(&t).as_str(), line(&t, 9)), ("abyx", Some(2)));
+        // Started, in front of everything, and closed again.
+        for open in [&["b", "x", "y"][..], &["x", "b", "a", "y"], &["x", "y"]] {
+            let t = arrange(&mut o, &pins, &w(open), &[]);
+            assert_eq!((ids(&t).as_str(), line(&t, 9)), ("abyx", Some(2)), "{open:?}");
+        }
+        // Dragged over the line, either way.
+        o = s(&["b", "y", "x", "a"]);
+        assert_eq!(ids(&arrange(&mut o, &pins, &w(&["x", "y"]), &[])), "bayx");
+        // Pinned while open, it joins the pinned ones; unpinned, it leaves them.
+        assert_eq!(ids(&arrange(&mut o, &s(&["a", "b", "x"]), &w(&["x", "y"]), &[])), "baxy");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w(&["x", "y"]), &[])), "baxy");
+        // Nothing to part.
+        assert_eq!((line(&t, 2), line(&t[2..], 9), line(&[], 0)), (None, None, None));
     }
     #[test]
     fn a_helper_belongs_to_its_app() {

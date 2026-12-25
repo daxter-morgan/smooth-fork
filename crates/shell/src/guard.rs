@@ -1,6 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
-use smooth_platform::{taskbar, util};
+use smooth_platform::{log, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
@@ -48,11 +48,14 @@ pub fn watch(pid: u32) {
     let second = Duration::from_secs(1);
     std::thread::sleep(second * 2);
     taskbar::settle();
-    // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
+    if code != 0 {
+        log::error(format!("Smooth ({pid}) has ended after {lived} s: {}", log::code(code)));
+    }
+    // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     if (code == PANIC || code >= 0xC000_0000) && lived > 60 {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = Command::new(exe).spawn();
+            log::check("starting again after a crash", Command::new(exe).spawn());
         }
         return;
     }

@@ -94,7 +94,8 @@ fn watch(link: &Link) {
 unsafe fn drag(load: &Load) -> Result<bool> {
     unsafe {
         let data = match load {
-            Load::Files(f) => files(f)?,
+            // Another program could not read the pictures of ours.
+            Load::Files(f) => files(&f.iter().map(|p| crate::keep::here().opened(p)).collect::<Vec<_>>())?,
             Load::Text(t) => text(t)?,
         };
         let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };

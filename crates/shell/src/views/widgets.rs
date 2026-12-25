@@ -189,10 +189,22 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     a.cut_top(6.0);
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
+        let (name, value) = (st.app_name(&p.exe), if memory { bytes(p.memory) } else { share(p.cpu) });
+        let end = st.may_end(&p.exe);
+        if end {
+            // Not at once: the list moves, and the next moment another program may be under the pointer.
+            let menu = Act::Open(What::Menu(Menu::Program(p.exe.clone())));
+            let s = ui.spot(rect(r.x - 6.0, r.y + 1.0, r.w + 12.0, r.h - 2.0), &name, 10.0, menu.clone());
+            (s.alt, s.detail) = (menu, value.clone());
+        }
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+        let cross = r.cut_right(22.0);
+        if end {
+            ui.p.icon(g::CLOSE, cross, 11.0, c.dim);
+        }
+        ui.right(&value, r.cut_right(72.0), 12.5, 600, c.text);
+        ui.text(&name, r, 13.0, 400, c.text);
     }
 }
 

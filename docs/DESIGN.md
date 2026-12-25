@@ -130,6 +130,10 @@ goes back to where it was before Start.
 of its own, so that the file can have a name that says something wherever it is dragged to. The folder is named after the
 picture, so the same one is never there twice. There is room for 60 pictures and 150 other things; what is kept for good does not count.
 
+All of it is locked on the disk (`platform/vault.rs`, `shell/keep.rs`) with DPAPI, the encryption Windows ties to the account. That helps against other accounts,
+stolen disks and backups, not against a program of the same user. Dragging a picture out, drawing on it or showing it in its folder
+hands out a readable copy; what was drawn on it comes back into the list when the copy is put away.
+
 Pasting is a short wait rather than an action. The thing goes on the clipboard, the window from before gets the keyboard back, and Ctrl+V is only
 pressed once that window has had it for a moment and *every key is up*. An Enter still held down would repeat in the other window, and in a chat that
 sends the message. If the window does not come, or runs as administrator, it stays with copying, and the pill says so.
@@ -225,6 +229,8 @@ process means nothing. An app counts as gone when its entry is, and only then do
 
 ## Updating
 
+Switched off in this fork by `UPDATES` in `core/release.rs`. What follows is how it works when it is on.
+
 `shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smooth looks 40 seconds after it starts and every six hours, and tells about each
 version once. It never installs anything by itself.
 
@@ -252,14 +258,17 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 
 | | |
 |---|---|
-| `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
-| `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
-| `stash` | the pictures that were copied |
+| `config.toml` | settings, with the addresses of calendars locked; one written in by hand is locked at the next start; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
+| `todos.json`, `events.json`, `screen.json` | your data |
+| `stash.dat` | what was copied, and codes, which go after ten minutes unless they were kept; locked. `stash.json` of older versions is taken over and deleted |
+| `stash` | the pictures that were copied; locked, whatever their names say |
+| `open` | readable copies of pictures another program was given; gone after an hour, or when Smooth ends |
+| `calendars` | the last copy of each calendar; locked |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |
 | `claude.json` | the last plan limits Claude Code reported |
-| `crash.txt` | the last panic, if there was one; it is not sent anywhere |
+| `logs` | `smooth.log` with errors (and `smooth.old.log` before it), and a report for each of the last ten crashes, with the last steps that led there. No copied text, names or full addresses; not sent anywhere |
 
 Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version.
 
@@ -272,6 +281,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.
 - `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
+  With `SMOOTH_CRASH=panic` or `fault` added it crashes at the start, to see what is written down.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 
 ## Left out on purpose

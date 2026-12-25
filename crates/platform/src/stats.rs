@@ -124,6 +124,41 @@ impl Sampler {
     }
 }
 
+/// All processes of a program.
+pub fn processes(exe: &str) -> Vec<u32> {
+    let name = exe.rsplit('\\').next().unwrap_or(exe);
+    let mut out = vec![];
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            // Another program may have the same name.
+            if crate::util::text(&e.szExeFile).eq_ignore_ascii_case(name) && crate::util::process_path(e.th32ProcessID).is_some_and(|p| p.eq_ignore_ascii_case(exe)) {
+                out.push(e.th32ProcessID);
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    out
+}
+/// End all of them. `false` when some are still there a moment later.
+pub fn end(exe: &str) -> bool {
+    let all = processes(exe);
+    for p in &all {
+        crate::wins::end_task(*p);
+    }
+    // One often takes others along, and it takes a while until they are gone.
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if !processes(exe).iter().any(|p| all.contains(p)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn traffic() -> (u64, u64) {
     unsafe {
         // Only the interface that leads to the internet; virtual ones would count twice.
@@ -157,4 +192,34 @@ pub fn disks() -> Vec<Disk> {
             (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    /// A copy of a small program that waits, so nobody else's can be meant.
+    #[test]
+    fn a_program_ends_with_all_its_processes_and_no_other() {
+        let dir = std::env::temp_dir().join(format!("smooth-end-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let system = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+        let copy = |d: &std::path::Path| {
+            let to = d.join("smooth-test-wait.exe");
+            std::fs::copy(&system, &to).unwrap();
+            to
+        };
+        let start = |p: &std::path::Path| Command::new(p).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+        let (a, b) = (copy(&dir), copy(&dir.join("other")));
+        let (mut one, mut two, mut other) = (start(&a), start(&a), start(&b));
+        let exe = a.to_str().unwrap();
+        let found = super::processes(exe).len();
+        let ended = super::end(exe);
+        let alive = other.try_wait().unwrap().is_none();
+        for p in [&mut one, &mut two, &mut other] {
+            let _ = (p.kill(), p.wait());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!((found, ended, alive), (2, true, true));
+    }
 }

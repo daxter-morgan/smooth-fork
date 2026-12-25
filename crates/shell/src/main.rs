@@ -8,6 +8,7 @@ mod icons;
 mod input;
 mod install;
 mod jobs;
+mod keep;
 mod layout;
 mod overlay;
 mod pick;
@@ -22,7 +23,7 @@ mod update;
 mod views;
 mod win;
 
-use smooth_platform::{taskbar, util};
+use smooth_platform::{log, taskbar, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
@@ -46,6 +47,9 @@ fn main() {
     if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    if matches!(first, "" | "--try" | "--watch" | "--install" | "--uninstall" | "--handover" | "--restore") {
+        log::begin(format!("{} (commit {}, built {})", env!("CARGO_PKG_VERSION"), env!("SMOOTH_COMMIT"), built()), if first.is_empty() { "normal" } else { first });
     }
     let end = |r: windows::core::Result<()>| {
         if let Err(e) = r {
@@ -86,6 +90,12 @@ fn main() {
     }
 }
 
+/// When this file was made: changes that are not in a commit yet have no other number.
+fn built() -> String {
+    let time = || std::env::current_exe().ok()?.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok();
+    time().map_or(String::new(), |t| smooth_core::date::stamp(util::to_local(t.as_secs() as i64)))
+}
+
 fn run(trial: bool) {
     let since = Instant::now();
     while !guard::alone() {
@@ -104,12 +114,15 @@ fn run(trial: bool) {
         taskbar::give_back(PATIENCE);
         guard::start();
     }
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |p| {
-        let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
-        let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
-        before(p);
-    }));
+    log::started();
+    // Automatic checks can see whether a crash leaves a report.
+    if how.hands_off {
+        match var("SMOOTH_CRASH").as_deref() {
+            Some("panic") => panic!("asked to"),
+            Some("fault") => util::fault(),
+            _ => {}
+        }
+    }
     match std::panic::catch_unwind(|| app::start(how)) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {

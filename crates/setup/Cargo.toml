@@ -1,0 +1,17 @@
+[package]
+name = "smooth-setup"
+description = "The installer: checks what it carries, then installs it or updates what is there"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+smooth-core.workspace = true
+smooth-platform.workspace = true
+windows.workspace = true
+
+[build-dependencies]
+smooth-platform.workspace = true
+winresource = "0.1"

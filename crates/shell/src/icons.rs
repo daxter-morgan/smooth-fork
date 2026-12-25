@@ -1,4 +1,5 @@
 //! Where pictures come from. A key is an app id, a path, or one of these prefixes.
+use crate::keep;
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, image};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -15,10 +16,10 @@ pub const BIG: &str = "big:";
 /// Slow; runs on a worker thread.
 pub fn load(key: &str) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix("preview:") {
-        return apps::preview(p, 256);
+        return keep::here().pixels(p, 256).or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix(BIG) {
-        return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
+        return keep::here().pixels(p, crate::jobs::BIG).or_else(|| image::load(p, crate::jobs::BIG).ok()).or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix("wall:") {
         return image::load(p, 280).ok();

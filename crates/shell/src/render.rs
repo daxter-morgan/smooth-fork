@@ -153,13 +153,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "menu-program" => {
+            own_programs(st);
+            What::Menu(Menu::Program(r"C:\Windows\notepad.exe".into()))
+        }
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
-            Some(("widget", i)) => What::Widget(island(i)?),
+            Some(("widget", i)) => {
+                own_programs(st);
+                What::Widget(island(i)?)
+            }
             Some(("pill", mode)) => {
                 if mode != "music" {
                     st.track = None;
@@ -434,7 +441,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Startup, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -612,4 +619,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
+}
+
+/// The made-up programs that take the most have a window, or they would pass for parts of Windows.
+fn own_programs(st: &mut State) {
+    let Some(w) = st.wins.first().cloned() else { return };
+    let of = |p: &os::stats::Process| os::wins::Win { hwnd: 0, exe: p.exe.clone(), ..w.clone() };
+    let new: Vec<_> = st.top.iter().map(of).collect();
+    st.wins.extend(new);
 }

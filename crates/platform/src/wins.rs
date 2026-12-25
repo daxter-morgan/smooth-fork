@@ -314,7 +314,17 @@ pub fn is_shell(pid: u32) -> bool {
 }
 /// End a program, but never the desktop.
 pub fn end_task(pid: u32) -> bool {
-    !is_shell(pid) && end(pid)
+    !is_shell(pid) && !critical(pid) && end(pid)
+}
+/// Windows stops with a blue screen when one of these ends.
+fn critical(pid: u32) -> bool {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut c = BOOL(0);
+        let ok = IsProcessCritical(p, &mut c).is_ok();
+        let _ = CloseHandle(p);
+        ok && c.as_bool()
+    }
 }
 pub fn end(pid: u32) -> bool {
     unsafe {

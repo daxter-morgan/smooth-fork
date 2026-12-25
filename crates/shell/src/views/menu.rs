@@ -108,6 +108,18 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
+        Menu::Program(exe) => {
+            // The list it was chosen from keeps moving, so the name comes first.
+            let mut v = vec![Some(Item { glyph: QUESTION, label: st.app_name(exe), act: Act::None, bad: false }), None];
+            if st.windows_of_program(exe).next().is_some() {
+                v.push(i(g::CLOSE, tr("Quit"), Act::QuitProgram(exe.clone())));
+            }
+            if st.may_end(exe) {
+                v.push(bad(g::STOP, tr("End task"), Act::EndProgram(exe.clone())));
+            }
+            v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(exe.clone())));
+            v
+        }
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };

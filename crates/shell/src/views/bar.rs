@@ -14,6 +14,8 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
+/// The line between the pinned apps and the open ones, with the space around it.
+pub const LINE: f32 = 11.0;
 const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -133,6 +135,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Startup => Some((tr("Startup apps").to_string(), Act::Url("ms-settings:startupapps".into()))),
         Island::Status | Island::Apps => None,
     }
 }
@@ -385,6 +388,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
+        Island::Startup => {
+            f.icon(g::APPS, 14.0, c.dim);
+            f.gap(7.0);
+            f.text(tr("Startup apps"), 13.0, 600, c.text);
+        }
         Island::Wallpaper => {
             f.x = 5.0;
             f.add(74.0, |ui, r| {
@@ -424,7 +432,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.pic = Some(START.into());
     });
     let n = st.tasks.len().min(ctx.apps);
-    for t in &st.tasks[..n] {
+    let line = smooth_core::tasks::line(&st.tasks, n);
+    for (i, t) in st.tasks[..n].iter().enumerate() {
+        if line == Some(i) {
+            f.add(LINE, |ui, r| ui.p.fill(r.center(1.5, 20.0), 0.75, c.faint));
+        }
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);

@@ -92,6 +92,7 @@ pub fn hide() {
     ask(|| {
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
+            crate::log::error("the taskbar stays: its state cannot be written down");
             return;
         }
         RETURNED.store(false, SeqCst);

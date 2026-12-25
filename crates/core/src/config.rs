@@ -95,11 +95,13 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    /// A link to what starts with Windows.
+    Startup,
 }
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Startup];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -172,6 +174,8 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// The link to the startup apps was put on the bar once. Whoever takes it off does not get it back.
+    pub startup_offered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -285,7 +289,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Startup, Status, Pill, Apps, Ai],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
@@ -295,6 +299,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            startup_offered: true,
         }
     }
 }
@@ -376,6 +381,12 @@ impl Config {
             ai: section(&t, "ai"),
         };
         c.repair();
+        // An arrangement from before there was such an island.
+        let bar = t.get("bar").and_then(|b| b.as_table());
+        if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key("startup_offered")) && !c.bar.order.contains(&Island::Startup) {
+            let at = c.bar.order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
+            c.bar.order.insert(at, Island::Startup);
+        }
         c
     }
     pub fn repair(&mut self) {
@@ -426,6 +437,13 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());
+    }
+    #[test]
+    fn the_startup_link_is_offered_once() {
+        let mut c = Config::parse("[bar]\norder = [\"cpu\", \"pill\", \"apps\", \"status\"]\n");
+        assert_eq!(c.bar.order, [Island::Cpu, Island::Startup, Island::Pill, Island::Apps, Island::Status]);
+        c.bar.order.retain(|i| *i != Island::Startup);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "taken off, it stays off");
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

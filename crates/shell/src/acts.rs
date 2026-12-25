@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, log, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -26,6 +26,7 @@ pub struct At {
 
 impl App {
     pub fn act(&mut self, a: Act, at: At) {
+        log::step(format!("action {}", a.name()));
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
@@ -115,6 +116,16 @@ impl App {
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");
+                }
+            }
+            Act::QuitProgram(exe) => {
+                // It may still ask what to do with unsaved work.
+                self.st.windows_of_program(&exe).for_each(|w| wins::close(w.hwnd));
+            }
+            Act::EndProgram(exe) => {
+                // Things may have changed since the menu was opened.
+                if self.st.may_end(&exe) {
+                    jobs::end_program(&self.link, exe);
                 }
             }
             Act::Window(h) => {
@@ -335,13 +346,13 @@ impl App {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
-                    util::open(&u);
+                    util::open(&crate::keep::here().opened(&u));
                 });
             }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                util::thread("open", move || util::reveal(&crate::keep::here().opened(&p)));
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
@@ -357,6 +368,7 @@ impl App {
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
+                    log::error(format!("starting with Windows: {e}"));
                     self.say(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();
@@ -365,7 +377,10 @@ impl App {
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
-                    Err(e) => self.say(tr("That did not work"), &e),
+                    Err(e) => {
+                        log::error("connecting Claude Code did not work");
+                        self.say(tr("That did not work"), &e)
+                    }
                 }
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
@@ -381,6 +396,11 @@ impl App {
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
+            }
+            Act::Logs => {
+                let dir = log::dir();
+                let _ = std::fs::create_dir_all(&dir);
+                self.act(Act::Url(dir.to_string_lossy().into_owned()), at);
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

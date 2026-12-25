@@ -36,7 +36,12 @@ fn status(code: u32) -> HRESULT {
 }
 
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    // Whatever follows the host may be private.
+    let host = || url.split("//").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).and_then(|h| h.rsplit('@').next()).unwrap_or("?").to_string();
+    load(url, limit, so_far).inspect_err(|e| crate::log::warn(format!("fetching from {}: {e}", host())))
+}
+fn load(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };

@@ -223,7 +223,21 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     unsafe {
         let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
-        r.0 as isize > 32
+        let ok = r.0 as isize > 32;
+        if !ok {
+            // What it was is nobody's business, only its kind.
+            let e = Error::from_thread();
+            let kind = target.rsplit(['\\', '/']).next().and_then(|n| n.rsplit_once('.')).map_or("", |k| k.1);
+            let kind = if target.contains("://") {
+                "address"
+            } else if kind.len() > 4 {
+                ""
+            } else {
+                kind
+            };
+            crate::log::warn(format!("Windows did not open something ({kind}): {e}"));
+        }
+        ok
     }
 }
 /// Open a file with the program that changes such files.
@@ -248,7 +262,7 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
         f();
     });
     if let Err(e) = r {
-        eprintln!("cannot start a thread: {e}");
+        crate::log::error(format!("cannot start the thread {name}: {e}"));
     }
 }
 
@@ -291,6 +305,11 @@ pub fn user_name() -> String {
         }
     }
     std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// Touch memory that is not there, to see what becomes of it. For automatic checks only.
+pub fn fault() {
+    unsafe { std::ptr::write_volatile(std::hint::black_box(8 as *mut u32), 1) }
 }
 
 pub mod session {

@@ -2,6 +2,7 @@
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg};
+use crate::keep;
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
@@ -14,14 +15,14 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
-use smooth_core::release::{Memory, News, Version};
+use smooth_core::release::{Memory, News, Version, UPDATES};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, keys, log, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -80,12 +81,16 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// Login codes have to go after a while.
+    Codes,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
+/// Whoever has to wait for longer than this notices.
+const SLOW: Duration = Duration::from_secs(1);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
 
@@ -216,7 +221,7 @@ pub fn file(name: &str) -> PathBuf {
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        let cfg = Config::load(&file("config.toml"));
+        let (cfg, open_config) = keep::here().config();
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -225,9 +230,11 @@ impl App {
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
+        st.trial = run.trial;
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
+        let open_stash;
+        (st.stash, open_stash) = keep::here().stash();
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
@@ -255,7 +262,8 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
-            unsaved: Unsaved::default(),
+            // What an older version left readable is written again, locked.
+            unsaved: Unsaved { config: open_config, stash: open_stash, ..Default::default() },
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -296,7 +304,12 @@ impl App {
             pins_were: vec![],
             quit: false,
         };
+        keep::begin();
+        if open_config || open_stash {
+            a.after(Tick::Save, 0);
+        }
         a.tidy();
+        a.expire_codes();
         a.look();
         a.windows();
         a.build()?;
@@ -369,6 +382,7 @@ impl App {
                     DispatchMessageW(&m);
                 }
             }
+            let since = Instant::now();
             while let Some(e) = win::next() {
                 self.event(e);
             }
@@ -382,8 +396,12 @@ impl App {
                 self.cancel(t);
                 self.tick(t);
             }
+            if since.elapsed() > SLOW {
+                log::warn(format!("the interface stood still for {} s, last step: {}", since.elapsed().as_secs(), log::last_step()));
+            }
         }
         self.leave();
+        log::info("ended as asked");
     }
 
     /// Repaint what changed and find out when something happens next.
@@ -406,13 +424,13 @@ impl App {
     fn refresh(&mut self, dirty: u32) {
         let mut failed = false;
         for s in &mut self.screens {
-            failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
+            failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).inspect_err(|e| log::warn(format!("painting failed: {e}"))).is_err();
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
         if failed && self.gfx.recover() {
             self.restyle();
             for s in &mut self.screens {
-                let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
+                log::check("painting failed again on a new graphics device", s.refresh(&self.st, self.motion, &self.shown, topic::ALL));
             }
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
@@ -495,12 +513,17 @@ impl App {
     }
 
     fn tick(&mut self, t: Tick) {
+        // These come all the time and say nothing.
+        if !matches!(t, Tick::Minute | Tick::Second | Tick::Stats | Tick::Agents) {
+            log::step(format!("time for {t:?}"));
+        }
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                keep::tidy();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -627,7 +650,7 @@ impl App {
                 self.dirty |= topic::APPS | topic::PILL;
             }
             Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
+                if UPDATES && self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
                     self.after(Tick::Update, LOOK);
                 }
@@ -645,6 +668,7 @@ impl App {
                 }
             }
             Tick::TrayClick => self.tray_click = None,
+            Tick::Codes => self.expire_codes(),
         }
     }
 
@@ -713,6 +737,7 @@ impl App {
             Ev::Ending => {
                 self.screen_time();
                 self.save();
+                log::info("Windows is ending");
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
@@ -888,6 +913,13 @@ impl App {
                 }
                 self.dirty |= topic::STATS;
             }
+            Msg::Ended(exe, ok) => {
+                if !ok {
+                    log::warn("a program could not be ended");
+                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                }
+                self.after(Tick::Stats, 0);
+            }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
@@ -920,7 +952,10 @@ impl App {
             Msg::AppsChanged => {
                 self.apps_changed(1200);
             }
-            Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
+            Msg::Uninstalled(_, name, Err(e)) => {
+                log::error(format!("uninstalling an app: {e}"));
+                self.say(&format!("{}: {name}", tr("That did not work")), &e)
+            }
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
@@ -1127,7 +1162,7 @@ impl App {
         (self.shown, self.hover, self.pointer, self.focus) = (Shown::default(), None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
-        if self.build().is_ok() {
+        if log::check("the bar cannot be built", self.build()).is_some() {
             if self.failed >= GIVE_BACK {
                 self.take_over();
             }
@@ -1136,6 +1171,7 @@ impl App {
             self.after(Tick::Display, 2000);
             self.failed += 1;
             if self.failed == GIVE_BACK && !self.run.trial {
+                log::error("giving the Windows taskbar back until the bar can be built");
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
                 tray::stop();
@@ -1427,6 +1463,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        log::step(format!("open {}", log::name(&what)));
         self.close_menu();
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
@@ -1624,6 +1661,7 @@ impl App {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
+                self.expire_codes();
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
                 return;
@@ -1632,6 +1670,16 @@ impl App {
         if self.st.cfg.alerts.in_pill && !self.quiet() {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
+        }
+    }
+    /// Let go of login codes that are too old, and come back when the next one is.
+    fn expire_codes(&mut self) {
+        let (gone, next) = self.st.stash.expire(util::now());
+        if gone {
+            self.forget_pictures(vec![]);
+        }
+        if let Some(s) = next {
+            self.after(Tick::Codes, s.max(1) as u64 * 1000);
         }
     }
     /// A message of our own.
@@ -1737,7 +1785,7 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), if UPDATES { tr("Click to see what is new") } else { "" }),
             Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
@@ -1746,12 +1794,14 @@ impl App {
     fn say_update(&mut self, title: &str, body: &str) {
         self.say(title, body);
         if let Some(t) = &mut self.st.toast {
-            t.to = To::Update;
+            if UPDATES {
+                t.to = To::Update;
+            }
             t.until += Duration::from_secs(6);
         }
     }
     pub fn look_for_update(&mut self) {
-        if !self.st.update.busy() {
+        if UPDATES && !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);
@@ -1885,19 +1935,19 @@ impl App {
         let st = &self.st;
         let mut ok = true;
         if u.config {
-            ok &= st.cfg.save(&file("config.toml")).is_ok();
+            ok &= log::check("saving the settings", keep::here().save_config(&st.cfg)).is_some();
         }
         if u.todos {
-            ok &= store::save(&file("todos.json"), &st.todos).is_ok();
+            ok &= log::check("saving the to-dos", store::save(&file("todos.json"), &st.todos)).is_some();
         }
         if u.own {
-            ok &= store::save(&file("events.json"), &st.own).is_ok();
+            ok &= log::check("saving the events", store::save(&file("events.json"), &st.own)).is_some();
         }
         if u.stash {
-            ok &= store::save(&file("stash.json"), &st.stash).is_ok();
+            ok &= log::check("saving the list of what was copied", keep::here().save_stash(&st.stash)).is_some();
         }
         if u.screen {
-            ok &= store::save(&file("screen.json"), &st.screen).is_ok();
+            ok &= log::check("saving the screen time", store::save(&file("screen.json"), &st.screen)).is_some();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
@@ -1912,6 +1962,7 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        keep::end();
         audio::stop_listening();
         keys::stop();
         tray::stop();

@@ -244,8 +244,8 @@ pub fn host() -> Result<isize> {
         let _ = RegisterShellHookWindow(h);
         let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
-        // Another instance may run without our rights, or with more.
-        let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
+        // `call_message` is not let through from programs with fewer rights than ours, such as those in a
+        // sandbox: they could end the shell. So a copy that runs as administrator only listens to its like.
         smooth_platform::clipboard::watch(id(h));
         Ok(id(h))
     }

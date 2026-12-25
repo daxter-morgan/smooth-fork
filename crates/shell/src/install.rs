@@ -4,7 +4,7 @@ use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::{apps, taskbar, util};
+use smooth_platform::{apps, log, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -150,6 +150,7 @@ pub fn uninstall() -> Done {
 }
 
 pub fn failed(e: &Error) {
+    log::error(format!("cannot go on: {e}"));
     if std::env::var_os("SMOOTH_TEST").is_some() {
         return eprintln!("{e}");
     }

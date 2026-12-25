@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    /// A program was to be ended, and whether it is gone.
+    Ended(String, bool),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Levels([f32; os::audio::BANDS]),
@@ -178,8 +180,8 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
             let what = if shot { tr("Screenshot") } else { tr("Picture") };
             let path = own.join(format!("{what} {}.png", date::stamp(os::util::local_now())));
             match png {
-                Some(b) => smooth_core::store::write_atomic(&path, b).ok()?,
-                None => os::image::save_png(&path, p).ok()?,
+                Some(b) => os::vault::write(&path, b).ok()?,
+                None => os::vault::write(&path, &os::image::png(p).ok()?).ok()?,
             }
             path
         }
@@ -258,6 +260,13 @@ pub fn uninstall(link: &Link, a: os::apps::App) {
         link.send(Msg::Uninstalled(a.id, a.name, done));
     });
 }
+pub fn end_program(link: &Link, exe: String) {
+    let link = link.clone();
+    thread("end", move || {
+        let ok = os::stats::end(&exe);
+        link.send(Msg::Ended(exe, ok));
+    });
+}
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();
     thread("name", move || {
@@ -313,10 +322,10 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get(u) {
                 Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                    let _ = os::vault::write(&copy, t.as_bytes());
                     t
                 }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
+                _ => os::vault::read(&copy).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }

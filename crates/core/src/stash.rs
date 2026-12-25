@@ -188,6 +188,8 @@ impl Stash {
     /// How many are kept, not counting pinned ones: pictures, and everything else.
     pub const PICTURES: usize = 60;
     pub const OTHERS: usize = 150;
+    /// How long a login code is kept.
+    pub const CODE_SECONDS: i64 = 600;
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
@@ -221,6 +223,17 @@ impl Stash {
                 _ => return images(&gone),
             }
         }
+    }
+    /// Login codes are of no use after a while. One that was kept for good stays. Returns whether any went,
+    /// and in how many seconds the next one is due.
+    pub fn expire(&mut self, now: i64) -> (bool, Option<i64>) {
+        let n = self.items.len();
+        // A clock that was set back must not keep them for longer.
+        let age = |i: &StashItem| (now - i.at).abs();
+        let code = |i: &StashItem| !i.pinned && matches!(i.kind, StashKind::Code { .. });
+        self.items.retain(|i| !code(i) || age(i) < Self::CODE_SECONDS);
+        let next = self.items.iter().filter(|i| code(i)).map(|i| Self::CODE_SECONDS - age(i)).min();
+        (self.items.len() < n, next)
     }
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
@@ -302,6 +315,20 @@ mod tests {
         s.items[0].pinned = true;
         s.clear();
         assert_eq!(s.items.len(), 1);
+    }
+    #[test]
+    fn codes_go_after_ten_minutes() {
+        let code = |c: &str| StashKind::Code { code: c.into(), from: "Bank".into() };
+        let mut s = Stash::default();
+        s.push(text("482913"), 0, None);
+        s.push(code("1"), 1000, None);
+        s.push(code("2"), 1100, None);
+        assert_eq!(s.expire(1599), (false, Some(1)));
+        assert_eq!(s.expire(1600), (true, Some(100)));
+        s.items[0].pinned = true;
+        s.push(code("3"), 9000, None);
+        assert_eq!(s.expire(5000), (true, None), "the clock was set back");
+        assert_eq!(s.items.iter().map(|i| &i.kind).collect::<Vec<_>>(), [&code("2"), &text("482913")], "kept for good, and no code");
     }
     #[test]
     fn texts_do_not_push_pictures_out() {

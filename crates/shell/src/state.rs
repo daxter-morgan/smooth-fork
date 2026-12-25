@@ -68,6 +68,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
+    /// A program by its file, from the lists of what takes the most.
+    Program(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +160,10 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
+    /// Close the windows of a program, given by its file.
+    QuitProgram(String),
+    /// End all processes of it.
+    EndProgram(String),
     Window(isize),
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -215,8 +221,94 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Show the log and the reports of crashes.
+    Logs,
     Quit,
     RestartExplorer,
+}
+impl Act {
+    /// What it is called in the report of a crash; not what it is done with.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Act::None => "None",
+            Act::Open(..) => "Open",
+            Act::Toggle(..) => "Toggle",
+            Act::Close => "Close",
+            Act::App(..) => "App",
+            Act::Windows(..) => "Windows",
+            Act::Launch(..) => "Launch",
+            Act::Admin(..) => "Admin",
+            Act::NewWindow(..) => "NewWindow",
+            Act::Pin(..) => "Pin",
+            Act::Unpin(..) => "Unpin",
+            Act::StartPin(..) => "StartPin",
+            Act::Uninstall(..) => "Uninstall",
+            Act::HideApp(..) => "HideApp",
+            Act::ChooseIcon(..) => "ChooseIcon",
+            Act::ResetIcon(..) => "ResetIcon",
+            Act::CloseApp(..) => "CloseApp",
+            Act::EndTask(..) => "EndTask",
+            Act::EndProcess(..) => "EndProcess",
+            Act::QuitProgram(..) => "QuitProgram",
+            Act::EndProgram(..) => "EndProgram",
+            Act::Window(..) => "Window",
+            Act::CloseWindow(..) => "CloseWindow",
+            Act::Media(..) => "Media",
+            Act::Timer(..) => "Timer",
+            Act::Focus => "Focus",
+            Act::TimerPause => "TimerPause",
+            Act::TimerStop => "TimerStop",
+            Act::Tab(..) => "Tab",
+            Act::Paste(..) => "Paste",
+            Act::StashCopy(..) => "StashCopy",
+            Act::StashPin(..) => "StashPin",
+            Act::StashDelete(..) => "StashDelete",
+            Act::StashClear => "StashClear",
+            Act::Sort(..) => "Sort",
+            Act::Edit(..) => "Edit",
+            Act::TodoDone(..) => "TodoDone",
+            Act::TodoDelete(..) => "TodoDelete",
+            Act::NoteOpen(..) => "NoteOpen",
+            Act::Agent(..) => "Agent",
+            Act::NoteDismiss(..) => "NoteDismiss",
+            Act::NotesClear => "NotesClear",
+            Act::CopyCode => "CopyCode",
+            Act::Day(..) => "Day",
+            Act::Month => "Month",
+            Act::EventDelete(..) => "EventDelete",
+            Act::Field(..) => "Field",
+            Act::Submit(..) => "Submit",
+            Act::Slide(..) => "Slide",
+            Act::Result(..) => "Result",
+            Act::Session(..) => "Session",
+            Act::Wifi(..) => "Wifi",
+            Act::Bluetooth(..) => "Bluetooth",
+            Act::Connect(..) => "Connect",
+            Act::Disconnect => "Disconnect",
+            Act::Output(..) => "Output",
+            Act::Mute => "Mute",
+            Act::MuteApp(..) => "MuteApp",
+            Act::Mode(..) => "Mode",
+            Act::Plan(..) => "Plan",
+            Act::Tray(..) => "Tray",
+            Act::TrayMenu(..) => "TrayMenu",
+            Act::Wallpaper(..) => "Wallpaper",
+            Act::ScreenDay(..) => "ScreenDay",
+            Act::Url(..) => "Url",
+            Act::Reveal(..) => "Reveal",
+            Act::Copy(..) => "Copy",
+            Act::Town(..) => "Town",
+            Act::Set(..) => "Set",
+            Act::Autostart(..) => "Autostart",
+            Act::ClaudeSetup => "ClaudeSetup",
+            Act::LookForUpdate => "LookForUpdate",
+            Act::Update => "Update",
+            Act::ColorPicker => "ColorPicker",
+            Act::Logs => "Logs",
+            Act::Quit => "Quit",
+            Act::RestartExplorer => "RestartExplorer",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -331,6 +423,8 @@ pub enum Pill {
 
 pub struct State {
     pub cfg: Config,
+    /// Started with `--try`: keys and taskbar stay with Windows.
+    pub trial: bool,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -423,6 +517,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
+            trial: false,
             look,
             accent,
             now,
@@ -533,6 +628,15 @@ impl State {
         let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
+    }
+    /// The windows of a program, given by its file.
+    pub fn windows_of_program<'a>(&'a self, exe: &'a str) -> impl Iterator<Item = &'a os::wins::Win> {
+        self.wins.iter().filter(move |w| w.exe.eq_ignore_ascii_case(exe))
+    }
+    pub fn may_end(&self, exe: &str) -> bool {
+        let own = std::env::current_exe().unwrap_or_default();
+        let windows = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
+        smooth_core::tasks::may_end(exe, &own.to_string_lossy(), &windows, self.windows_of_program(exe).next().is_some())
     }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {

@@ -125,7 +125,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     late += 1;
                     continue;
                 }
-                None => list.into_iter().filter_map(|n| ask(&n).ok()).collect(),
+                None => {
+                    crate::log::warn("the list of notifications that Windows keeps cannot be read");
+                    list.into_iter().filter_map(|n| ask(&n).ok()).collect()
+                }
             };
             // One that is not written down yet is there the next time. If it never is, that is that.
             late = if now.len() < ids.len() && late < 5 { late + 1 } else { 0 };

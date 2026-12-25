@@ -32,18 +32,34 @@ cargo test --workspace
 
 ## Making a release
 
-1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
-   Use headings, lists and plain sentences; the program shows nothing else.
-2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
-3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
+1. Raise the version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
+2. Commit, and push to `main`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smooth offers the new version within six hours,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) sees that this version has no release yet. It tests, builds, tries the installer, and publishes
+the release with its tag: `1.0.0` becomes `V1.0`, `1.0.1` becomes `V1.0.1`. A push that leaves the version alone releases nothing.
+
+The text of the release is made of the messages of all commits since the last one: the first line of each, and what is written below it. So write
+them for those who use Smooth: what they will notice, in plain words.
+
+To take a release back, delete it on GitHub and publish a higher number: the installer does not go back to a lower one.
+
+To make an installer by hand, build the program first and then what carries it:
+
+```
+cargo build --release -p smooth-shell
+$env:SMOOTH_PAYLOAD = "$PWD\target\release\smooth.exe"; cargo build --release -p smooth-setup
+target\release\smooth-setup.exe --check
+```
 
 ## Reporting a problem
 
 Say which build of Windows you have (`winver`), how many screens and at what scaling, and whether it also happens with `--try`. If Smooth ended by itself,
-add `%LOCALAPPDATA%\Smooth\crash.txt`.
+add the newest `crash ….txt` and `smooth.log` from `%LOCALAPPDATA%\Smooth\logs` (*Settings → About → When something goes wrong*).
+
+Keep the `smooth.pdb` that was built with a program: with it next to `smooth.exe`, reports name functions and lines. Without it they have places such as
+`smooth.exe+0x1234`, which only the `smooth.pdb` of that very build can explain.
+
+What is logged goes through `platform/log.rs`. It says what happened, never with what: these files are made to be shown to others.
 
 ## Licence
 

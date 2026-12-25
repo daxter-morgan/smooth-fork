@@ -3,8 +3,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+/// Whether this program looks for new versions of itself. Off in this fork: a new version comes with the next
+/// installer, which people download themselves.
+pub const UPDATES: bool = false;
 /// Where releases come from.
-pub const REPO: &str = "fursonek/smooth";
+pub const REPO: &str = "daxter-morgan/smooth-fork";
 /// The file of a release that is the program.
 const FILE: &str = "smooth.exe";
 /// Nothing this program has a reason to be bigger than.
@@ -13,11 +16,19 @@ pub const LARGEST: u64 = 64 << 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
 impl Version {
-    /// `0.2.0`, also with a `v` in front. A beta has more after that and is not for everybody, so it is none.
+    /// `0.2.0`, also with a `v` in front, and `V1.0` for `1.0.0`. A beta has more after that and is not for everybody, so it is none.
     pub fn parse(s: &str) -> Option<Version> {
-        let mut n = s.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit())));
-        let v = Version(n.next()??, n.next()??, n.next()??);
+        let mut n = s.trim().trim_start_matches(['v', 'V']).split('.').map(|p| p.parse::<u32>().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit())));
+        let v = Version(n.next()??, n.next()??, n.next().unwrap_or(Some(0))?);
         n.next().is_none().then_some(v)
+    }
+    /// What its release is called: `V1.0`, and `V1.0.1` after that. The workflow for releases does the same.
+    pub fn tag(self) -> String {
+        if self.2 == 0 {
+            format!("V{}.{}", self.0, self.1)
+        } else {
+            format!("V{self}")
+        }
     }
     /// The one that is running.
     pub fn own() -> Version {
@@ -73,6 +84,22 @@ pub fn read(json: &str) -> Option<Release> {
         && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
+}
+
+/// The installer among the files of a release.
+pub fn setup_file(v: Version) -> String {
+    format!("Smooth-Setup-{}.exe", v.tag())
+}
+/// The SHA-256 GitHub keeps for a file of the release `v`, from the answer of `/repos/…/releases/tags/…`.
+pub fn published(json: &str, v: Version, file: &str) -> Option<String> {
+    let r: Value = serde_json::from_str(json).ok()?;
+    if r.get("tag_name")?.as_str()? != v.tag() {
+        return None;
+    }
+    let a = r.get("assets")?.as_array()?.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(file))?;
+    let ours = a.get("browser_download_url")?.as_str()?.starts_with(&format!("https://github.com/{REPO}/releases/download/"));
+    let sum = a.get("digest")?.as_str()?.to_lowercase().strip_prefix("sha256:")?.to_string();
+    (ours && sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sum)
 }
 
 /// The Markdown of a release as plain lines.
@@ -155,12 +182,12 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/fursonek/smooth/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/daxter-morgan/smooth-fork/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "smooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/fursonek/smooth/releases/assets/1",
-                "browser_download_url": "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe",
+                "url": "https://api.github.com/repos/daxter-morgan/smooth-fork/releases/assets/1",
+                "browser_download_url": "https://github.com/daxter-morgan/smooth-fork/releases/download/v0.3.0/smooth.exe",
             }],
         });
         change(&mut v);
@@ -172,9 +199,14 @@ mod tests {
         let v = |s| Version::parse(s);
         assert_eq!(v("v0.2.10"), Some(Version(0, 2, 10)));
         assert!(v("0.2.10") > v("0.2.9") && v("1.0.0") > v("0.99.99"));
-        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
+        for bad in ["", "v", "1", "1.", "1.2.", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
+        assert_eq!((v("V1.0"), v("V1.0.1")), (Some(Version(1, 0, 0)), Some(Version(1, 0, 1))));
+        for x in [Version(1, 0, 0), Version(1, 10, 0), Version(2, 0, 3)] {
+            assert_eq!(Version::parse(&x.tag()), Some(x));
+        }
+        assert_eq!((Version(1, 0, 0).tag().as_str(), Version(1, 0, 1).tag().as_str()), ("V1.0", "V1.0.1"));
         assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
     }
     #[test]
@@ -192,8 +224,8 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth-shell/releases/download/v0.3.0/smooth.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/daxter-morgan/smooth-fork-shell/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/daxter-morgan/smooth-fork/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]

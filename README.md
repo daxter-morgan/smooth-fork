@@ -7,17 +7,20 @@
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 0.4, early.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
-> far. `smooth --try` starts it next to the normal taskbar and changes nothing.
+> **This is a fork** of [Smooth](https://github.com/fursonek/smooth) by fursonek and contributors, with changes of its own since
+> version 0.4.1. It runs, and it is careful with your taskbar, but it has been used on very few computers so far. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
-activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
+activity, screen time, wallpaper, and a link to the apps that start with Windows. A line parts the pinned apps from those
+that are only open; a pinned app keeps its place when it runs. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
 screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
+
+The memory and processor islands list the programs that take the most. A click on one offers to quit it, or to end it if it no longer answers.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
@@ -88,7 +91,21 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download `Smooth-Setup-….exe` from the [latest release](https://github.com/daxter-morgan/smooth-fork/releases/latest) and open it.
+It installs Smooth for your account, without administrator rights, and starts it.
+
+**To update,** download the newest installer and open it. It replaces the older version, keeps your settings, and never puts an older version
+over a newer one.
+
+**What it checks.** Before it changes anything, the installer compares the SHA-256 of the program it carries with the one from when it was
+packed, and its own with the one GitHub keeps for the release. If either is different it stops; without a connection it says so and asks.
+To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
+
+```
+Get-FileHash .\Smooth-Setup-V1.0.exe
+```
+
+`smooth.exe` alone is there too, for trying it without installing:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -104,9 +121,7 @@ Visual Studio C++ build tools, and run `cargo build --release`; the program is t
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with a running timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+Smooth does not look for new versions by itself in this fork. `UPDATES` in `crates/core/src/release.rs` is the switch.
 
 ## What it costs
 
@@ -126,20 +141,18 @@ time at rest comes from reading the load for the islands every two seconds, and 
 
 ## Privacy
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
+There is no telemetry and no account. Smooth talks to the network only for what you switch on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
-a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
+a folder on your computer and nothing else. The list, the codes, the pictures and the addresses of your calendars are encrypted with a key that Windows keeps
+for your account, so other accounts and whoever finds the disk or a backup cannot read them; programs you run yourself could. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
 status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
 people in notifications come from the list of notifications Windows keeps.
 
@@ -177,6 +190,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 | [`crates/compose`](crates/compose) | glass, shadows, text and springs on the Windows compositor |
 | [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
 | [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
+| [`crates/setup`](crates/setup) | the installer: checks the sums, then installs or updates |
 | [`crates/shell`](crates/shell) | the program |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
