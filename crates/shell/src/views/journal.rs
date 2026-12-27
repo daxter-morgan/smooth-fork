@@ -17,6 +17,7 @@ const PAGE: f32 = 190.0;
 const WORD: f32 = 74.0;
 const SKY: f32 = 58.0;
 const HEAD: f32 = 26.0;
+const CARD: f32 = 164.0;
 const GAP: f32 = 6.0;
 const FOOT: f32 = 50.0;
 const VOICE: f32 = 40.0;
@@ -99,9 +100,10 @@ pub fn sky(st: &State) -> String {
 
 fn above(st: &State) -> f32 {
     let j = &st.cfg.journal;
+    let card = if st.journal.card.is_some() && j.tarot { CARD + GAP } else { 0.0 };
     let (word, sky) = (if j.word { WORD + GAP } else { 0.0 }, if j.sun || j.moon { SKY + GAP } else { 0.0 });
-    if word + sky > 0.0 {
-        HEAD + word + sky + 4.0
+    if card + word + sky > 0.0 {
+        HEAD + card + word + sky + 4.0
     } else {
         0.0
     }
@@ -165,6 +167,11 @@ fn psyche_section(ui: &mut Ui, mut a: Rect) {
         ui.right(tr("Word of the day"), rect(r.right() - 160.0, r.y, 160.0, 20.0), 11.5, 400, c.faint);
         ui.para(w.meaning, rect(r.x, r.y + 22.0, r.w, 36.0), 12.5, c.dim);
     }
+    if let Some(card) = st.journal.card.as_ref().filter(|_| cfg.tarot) {
+        let r = a.cut_top(CARD);
+        a.cut_top(GAP);
+        tarot(ui, r, card);
+    }
     let mut cards = vec![];
     if cfg.sun {
         cards.push((sign_picture(psyche::sky(day, &midnight).sign), sign_name(psyche::sky(day, &midnight).sign), turn(day)));
@@ -189,6 +196,27 @@ fn psyche_section(ui: &mut Ui, mut a: Rect) {
         ui.text(&sub, rect(r.x, r.cy() + 1.0, r.w, 17.0), 11.0, 400, c.dim);
     }
 }
+fn tarot(ui: &mut Ui, r: Rect, card: &Card) {
+    let (st, c) = (ui.st, ui.c);
+    ui.p.fill(r, 14.0, c.card);
+    let mut r = r.inset(10.0, 8.0);
+    let picture = st.icon(&card.key);
+    // Cards come in all shapes. One that lies on its side still leaves room for its name.
+    let w = picture.as_ref().map_or(r.h * 0.577, |b| r.h * b.w as f32 / b.h.max(1) as f32).min(r.w * 0.5);
+    let at = r.cut_left(w);
+    match picture {
+        Some(b) => {
+            let h = (w * b.h as f32 / b.w.max(1) as f32).min(at.h);
+            ui.p.image(&b, at.center(w, h), 6.0, 1.0);
+        }
+        None => ui.p.fill(at, 6.0, c.track),
+    }
+    r.cut_left(14.0);
+    r.cut_top(8.0);
+    ui.text(tr("Card of the day"), r.cut_top(18.0), 11.5, 400, c.faint);
+    ui.text(&card.name, r.cut_top(24.0), 15.0, 600, c.text);
+    ui.para(psyche::card_meaning(&card.name).unwrap_or(""), r, 12.5, c.dim);
+}
 fn footer(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let j = &st.journal;
@@ -209,9 +237,21 @@ fn footer(ui: &mut Ui, mut a: Rect) {
     if !j.shut {
         let w = ui.p.measure(tr("Voice note"), 13.0, 600) + 56.0;
         ui.button(a.cut_left(w), Some(g::MIC), tr("Voice note"), Kind::Normal, Act::Journal(Diary::Record));
-        a.cut_left(12.0);
+        a.cut_left(8.0);
+    }
+    if st.cfg.journal.transcribe && !j.shut {
+        match j.ear {
+            Ear::Missing | Ear::Failed => {
+                let l = tr("Better transcription, 200 MB");
+                let w = ui.p.measure(l, 13.0, 600) + 28.0;
+                ui.button(a.cut_left(w), None, l, Kind::Quiet, Act::Journal(Diary::Whisper(true))).tip = Some(tr("Whisper hears far better than Windows, and runs on this PC").into());
+            }
+            Ear::Fetching(v) => ui.text(&format!("{} {:.0}%", tr("Downloading…"), v * 100.0), a.cut_left(150.0), 12.0, 400, c.dim),
+            Ear::Ready => {}
+        }
     }
     match &j.error {
+        _ if j.ear == Ear::Failed => ui.right(tr("The download failed"), a, 12.0, 400, c.warn),
         Some(e) => ui.right(e, a, 12.0, 400, c.warn),
         None if j.unsaved => ui.right(tr("Saving…"), a, 12.0, 400, c.faint),
         None if j.seen.is_some() => ui.right(tr("Saved"), a, 12.0, 400, c.faint),

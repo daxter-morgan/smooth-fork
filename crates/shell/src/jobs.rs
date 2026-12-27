@@ -31,6 +31,7 @@ pub enum Msg {
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
+    Camera(os::privacy::Switched),
     Display(os::display::Display),
     /// Whether a video is playing.
     Watching(bool),
@@ -38,6 +39,7 @@ pub enum Msg {
     Loudness(f32),
     Recorded(Result<(), String>),
     Said(crate::journal::Said),
+    Whisper(crate::state::Ear),
     /// A calming sound could not be played.
     CalmFailed(()),
     Voices(Vec<String>),

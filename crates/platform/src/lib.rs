@@ -30,6 +30,7 @@ pub mod vpn;
 pub mod wallpaper;
 pub mod web;
 pub mod webview;
+pub mod whisper;
 pub mod wins;
 
 use std::sync::Arc;

@@ -11,9 +11,10 @@ pub struct Task {
 }
 
 /// `order` is the user's arrangement and survives between calls; new apps go to its end. Pinned apps always come
-/// before the others, open or not, so that a line can part the two.
+/// after the others, open or not, so that a line can part the two. `folded`: of the pinned ones only those that are
+/// open are shown, for there would be no other way to their windows.
 /// `windows` are `(window, app id)`, front to back.
-pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
+pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String], folded: bool) -> Vec<Task> {
     let mut seen = std::collections::HashSet::new();
     order.retain(|id| (pins.contains(id) || windows.iter().any(|w| w.1 == *id)) && seen.insert(id.clone()));
     for p in pins {
@@ -30,16 +31,14 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
             order.push(id.clone());
         }
     }
-    order.sort_by_key(|id| !pins.contains(id));
-    order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
+    order.sort_by_key(|id| pins.contains(id));
+    let task = |id: &String| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) };
+    order.iter().filter(|id| !hidden.contains(id)).map(task).filter(|t| !(folded && t.pinned && t.windows.is_empty())).collect()
 }
 
-/// How many of the first `shown` apps are left of the line between the pinned and the open ones. `None`: there is
-/// only one kind to see, and nothing to part.
-pub fn line(tasks: &[Task], shown: usize) -> Option<usize> {
-    let shown = &tasks[..shown.min(tasks.len())];
-    let pinned = shown.iter().take_while(|t| t.pinned).count();
-    (pinned > 0 && pinned < shown.len()).then_some(pinned)
+/// How many of the first `shown` apps are only open, and so left of where the pinned ones begin.
+pub fn only_open(tasks: &[Task], shown: usize) -> usize {
+    tasks.iter().take(shown).take_while(|t| !t.pinned).count()
 }
 
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
@@ -155,37 +154,45 @@ mod tests {
         t.iter().map(|t| t.id.as_str()).collect()
     }
     #[test]
-    fn pins_first_then_open_ones() {
+    fn open_ones_first_then_pins() {
         let mut o = vec![];
         let w = [(1, "x".to_string()), (2, "b".into()), (3, "y".into()), (4, "x".into())];
-        let t = arrange(&mut o, &s(&["a", "b"]), &w, &[]);
-        assert_eq!(ids(&t), "abxy");
-        assert_eq!((t[2].windows.as_slice(), t[2].pinned, t[0].windows.len()), (&[1, 4][..], false, 0));
+        let t = arrange(&mut o, &s(&["a", "b"]), &w, &[], false);
+        assert_eq!(ids(&t), "xyab");
+        assert_eq!((t[0].windows.as_slice(), t[0].pinned, t[2].windows.len()), (&[1, 4][..], false, 0));
         // Moved by the user: the arrangement holds, a closed app leaves, a new pin finds its place.
         o = s(&["x", "a", "b", "y"]);
-        let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[]);
-        assert_eq!(ids(&t), "acbx");
-        assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]))), "aby");
+        let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[], false);
+        assert_eq!(ids(&t), "xacb");
+        assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]), false)), "bya");
     }
     #[test]
     fn a_pinned_app_stays_on_its_side_of_the_line() {
         let (pins, w) = (s(&["a", "b"]), |ids: &[&str]| ids.iter().enumerate().map(|(i, id)| (i as isize + 1, id.to_string())).collect::<Vec<_>>());
         let mut o = vec![];
-        let t = arrange(&mut o, &pins, &w(&["x", "y"]), &[]);
-        assert_eq!((ids(&t).as_str(), line(&t, 9)), ("abyx", Some(2)));
+        let t = arrange(&mut o, &pins, &w(&["x", "y"]), &[], false);
+        assert_eq!((ids(&t).as_str(), only_open(&t, 9)), ("yxab", 2));
         // Started, in front of everything, and closed again.
         for open in [&["b", "x", "y"][..], &["x", "b", "a", "y"], &["x", "y"]] {
-            let t = arrange(&mut o, &pins, &w(open), &[]);
-            assert_eq!((ids(&t).as_str(), line(&t, 9)), ("abyx", Some(2)), "{open:?}");
+            let t = arrange(&mut o, &pins, &w(open), &[], false);
+            assert_eq!((ids(&t).as_str(), only_open(&t, 9)), ("yxab", 2), "{open:?}");
         }
         // Dragged over the line, either way.
         o = s(&["b", "y", "x", "a"]);
-        assert_eq!(ids(&arrange(&mut o, &pins, &w(&["x", "y"]), &[])), "bayx");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w(&["x", "y"]), &[], false)), "yxba");
         // Pinned while open, it joins the pinned ones; unpinned, it leaves them.
-        assert_eq!(ids(&arrange(&mut o, &s(&["a", "b", "x"]), &w(&["x", "y"]), &[])), "baxy");
-        assert_eq!(ids(&arrange(&mut o, &pins, &w(&["x", "y"]), &[])), "baxy");
-        // Nothing to part.
-        assert_eq!((line(&t, 2), line(&t[2..], 9), line(&[], 0)), (None, None, None));
+        assert_eq!(ids(&arrange(&mut o, &s(&["a", "b", "x"]), &w(&["x", "y"]), &[], false)), "yxba");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w(&["x", "y"]), &[], false)), "yxba");
+        // Only one kind, or no room for the other.
+        assert_eq!((only_open(&t, 1), only_open(&t[2..], 9), only_open(&[], 0)), (1, 0, 0));
+    }
+    #[test]
+    fn folded_pins_come_back_where_they_were() {
+        let (pins, w) = (s(&["a", "b", "c"]), [(1, "x".to_string()), (2, "b".into())]);
+        let mut o = vec![];
+        assert_eq!(ids(&arrange(&mut o, &pins, &w, &[], true)), "xb", "one that is open can still be reached");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w[..1], &[], true)), "x");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w[..1], &[], false)), "xabc");
     }
     #[test]
     fn a_helper_belongs_to_its_app() {
@@ -220,13 +227,13 @@ mod tests {
         assert_eq!(own_shortcut("Browser.UserData.Profile3", &shortcuts, &apps), None);
     }
     #[test]
-    fn pins_that_come_late_still_lead() {
+    fn pins_that_come_late_keep_their_order() {
         let w = [(1, "c".to_string()), (2, "x".into()), (3, "a".into())];
         let mut o = vec![];
-        arrange(&mut o, &[], &w, &[]);
+        arrange(&mut o, &[], &w, &[], false);
         let pins = s(&["a", "b", "c"]);
         pins_first(&mut o, &pins);
-        assert_eq!(ids(&arrange(&mut o, &pins, &w, &[])), "abcx");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w, &[], false)), "xabc");
     }
     #[test]
     fn whose_window() {

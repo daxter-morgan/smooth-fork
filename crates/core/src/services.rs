@@ -433,9 +433,23 @@ pub fn may_show(url: &str) -> bool {
     low.starts_with("http://") && (h == "localhost" || h == "[::1]" || h.ends_with(".local") || h.parse().is_ok_and(near))
 }
 
+/// Whether a notification comes from the VPN on this PC, by the id or path of its sender. One about a phone is another matter.
+pub fn from_vpn(sender: &str) -> bool {
+    let s = sender.to_lowercase();
+    s.contains("expressvpn") && !s.contains("yourphone")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn who_speaks_for_the_vpn() {
+        for s in ["ExpressVPN.Desktop", "ExpressVPN.Desktop.Window", r"{7C5A40EF}\ExpressVPN\expressvpn-ui\ExpressVPNNotificationService.exe"] {
+            assert!(from_vpn(s), "{s}");
+        }
+        assert!(!from_vpn("Microsoft.YourPhone_x!YourPhoneNotifications_com.expressvpn.vpn"));
+        assert!(!from_vpn("Discord"));
+    }
 
     #[test]
     fn moments() {

@@ -248,14 +248,17 @@ pub struct JournalCfg {
     pub word: bool,
     pub sun: bool,
     pub moon: bool,
+    pub tarot: bool,
     /// Write down what is said in voice notes.
     pub transcribe: bool,
     /// Empty for the usual one.
     pub folder: String,
+    /// Where the user's own cards are; empty for the usual place.
+    pub deck: String,
 }
 impl Default for JournalCfg {
     fn default() -> Self {
-        Self { word: true, sun: true, moon: true, transcribe: true, folder: String::new() }
+        Self { word: true, sun: true, moon: true, tarot: true, transcribe: true, folder: String::new(), deck: String::new() }
     }
 }
 
@@ -310,6 +313,8 @@ pub struct Bar {
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
+    /// Show pinned apps only while they are open.
+    pub fold_pins: bool,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
     /// The link to the startup apps was put on the bar once. Whoever takes it off does not get it back.
@@ -446,6 +451,7 @@ impl Default for Bar {
             labels: true,
             pins: None,
             hidden_apps: vec![],
+            fold_pins: true,
             icons: BTreeMap::new(),
             start_pins: None,
             startup_offered: true,

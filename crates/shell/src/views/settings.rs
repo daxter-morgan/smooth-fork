@@ -257,7 +257,26 @@ fn rows(l: &mut List, p: Page) {
                 l.toggle(tr("Word of the day"), "", cfg.journal.word, |c| c.journal.word ^= true);
                 l.toggle(tr("Sun and seasons"), tr("Its sign of the zodiac, and the next equinox or solstice"), cfg.journal.sun, |c| c.journal.sun ^= true);
                 l.toggle(tr("Phase of the moon"), "", cfg.journal.moon, |c| c.journal.moon ^= true);
-                l.toggle(tr("Write down voice notes"), tr("Windows does it on this PC; nothing is sent anywhere"), cfg.journal.transcribe, |c| c.journal.transcribe ^= true);
+                l.toggle(tr("Tarot card"), tr("One drawn at random for each day"), cfg.journal.tarot, |c| c.journal.tarot ^= true);
+                if cfg.journal.tarot {
+                    l.field(
+                        tr("Deck of cards"),
+                        tr("A folder with pictures of your own, such as PNG; the name of a file is the name of the card"),
+                        Field::Deck,
+                        &crate::journal::usual_deck().to_string_lossy(),
+                    );
+                    l.button(tr("Change the cards"), tr("Replace the pictures in the folder, or delete them all for the usual deck"), tr("Open the folder"), Act::Journal(Diary::Deck));
+                }
+                l.toggle(tr("Write down voice notes"), tr("On this PC; nothing is sent anywhere"), cfg.journal.transcribe, |c| c.journal.transcribe ^= true);
+                if cfg.journal.transcribe {
+                    let (name, what) = (tr("Better transcription"), tr("Whisper hears far better than Windows, and runs on this PC"));
+                    match st.journal.ear {
+                        Ear::Missing => l.button(name, what, tr("Download 200 MB"), Act::Journal(Diary::Whisper(true))),
+                        Ear::Failed => l.button(name, tr("The download failed"), tr("Try again"), Act::Journal(Diary::Whisper(true))),
+                        Ear::Fetching(v) => l.note(&format!("{} {:.0}%", tr("Downloading…"), v * 100.0)),
+                        Ear::Ready => l.button(name, tr("Whisper is installed"), tr("Remove"), Act::Journal(Diary::Whisper(false))),
+                    }
+                }
                 l.field(tr("Folder"), tr("Entries stay where they were written"), Field::Folder, &crate::journal::usual().to_string_lossy());
             }
             l.section(tr("Islands"));
@@ -268,6 +287,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.button(tr("Cameras, Twitch, YouTube and VPN"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
             l.section(tr("Apps"));
+            l.switch(tr("Hide the pinned apps"), tr("Until you press the arrow next to the open ones"), cfg.bar.fold_pins, Act::FoldPins);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {

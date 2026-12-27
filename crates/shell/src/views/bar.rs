@@ -16,8 +16,10 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
-/// The line between the pinned apps and the open ones, with the space around it.
-pub const LINE: f32 = 11.0;
+/// The line between the open apps and the pinned ones, with the space around it.
+const LINE: f32 = 11.0;
+/// The arrow that shows the pinned ones.
+const FOLD: f32 = 26.0;
 const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -407,17 +409,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13.0, c.warn);
-                    f.gap(7.0);
+                // The audio and video island shows who listens and looks. Without it this is the only place.
+                if !st.cfg.bar.order.contains(&Island::Av) {
+                    if !st.in_use.microphone.is_empty() {
+                        f.icon(g::MIC, 13.0, c.warn);
+                        f.gap(7.0);
+                    }
+                    if !st.in_use.camera.is_empty() {
+                        f.icon(g::CAMERA, 13.0, c.good);
+                        f.gap(7.0);
+                    }
                 }
-                if !st.in_use.camera.is_empty() {
-                    f.icon(g::CAMERA, 13.0, c.good);
-                    f.gap(7.0);
-                }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
-                f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+                f.icon(g::SETTINGS, 15.0, c.text);
                 if let Some(b) = &st.battery {
                     f.gap(8.0);
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
@@ -686,6 +689,28 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
+fn has_pins(st: &State) -> bool {
+    st.pins().iter().any(|p| !st.cfg.bar.hidden_apps.contains(p))
+}
+/// How much room there is between the open apps and the pinned ones.
+pub fn divide(st: &State) -> f32 {
+    match (has_pins(st), st.tasks.iter().any(|t| !t.pinned)) {
+        (false, _) => 0.0,
+        (true, open) => FOLD + if open { LINE } else { 0.0 },
+    }
+}
+fn divider(f: &mut Flow, st: &State) {
+    let c = f.c;
+    if divide(st) > FOLD {
+        f.add(LINE, |ui, r| ui.p.fill(r.center(1.5, 20.0), 0.75, c.faint));
+    }
+    let folded = st.cfg.bar.fold_pins;
+    f.add(FOLD, |ui, r| {
+        let l = if folded { tr("Show pinned apps") } else { tr("Hide pinned apps") };
+        ui.p.icon(if folded { g::RIGHT } else { g::LEFT }, r, 11.0, c.dim);
+        ui.spot(r.center(24.0, 32.0), l, 10.0, Act::FoldPins).tip = Some(l.into());
+    });
+}
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     f.gap(5.0);
@@ -697,10 +722,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.pic = Some(START.into());
     });
     let n = st.tasks.len().min(ctx.apps);
-    let line = smooth_core::tasks::line(&st.tasks, n);
+    let pinned = if has_pins(st) { smooth_core::tasks::only_open(&st.tasks, n) } else { usize::MAX };
     for (i, t) in st.tasks[..n].iter().enumerate() {
-        if line == Some(i) {
-            f.add(LINE, |ui, r| ui.p.fill(r.center(1.5, 20.0), 0.75, c.faint));
+        if pinned == i {
+            divider(f, st);
         }
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
@@ -737,6 +762,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
             }
         });
+    }
+    // None of them is in sight, but the way to them is.
+    if pinned == n {
+        divider(f, st);
     }
     if n < st.tasks.len() {
         f.add(SLOT, |ui, r| {

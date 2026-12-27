@@ -311,10 +311,15 @@ impl App {
             Act::Format(f) => {
                 let _ = self.to.audio.send(audio::Cmd::Format(f));
             }
-            Act::Block(what, on) => {
-                if privacy::block(what, on).is_err() {
-                    log::warn("a permission of Windows could not be changed");
-                    self.say(tr("Windows did not allow it"), "");
+            Act::FoldPins => {
+                self.set(|c| c.bar.fold_pins ^= true);
+                self.windows();
+                self.dirty |= topic::APPS;
+            }
+            Act::Camera(on) => {
+                if !std::mem::replace(&mut self.st.camera_asked, true) {
+                    let post = self.link.post(crate::jobs::Msg::Camera);
+                    util::thread("camera", move || post(privacy::switch_camera(on)));
                 }
             }
             Act::Layout(l) => {
@@ -678,7 +683,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::Folder | Field::TwitchId => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::TwitchId => self.set_field(None),
             // The best one, as in Start.
             Field::Marks => {
                 let url = smooth_core::bookmarks::find(&self.st.marks.all, &text, 1).first().map(|f| f.url.to_string());
@@ -710,6 +715,15 @@ impl App {
                     }
                 } else {
                     let old = self.st.cfg.journal.folder.clone();
+                    self.st.drafts.insert(f, TextBox::new(&old));
+                }
+            }
+            Field::Deck => {
+                let t = t.trim_matches('"').to_string();
+                if t.is_empty() || std::path::Path::new(&t).is_absolute() {
+                    self.set(|c| c.journal.deck = t);
+                } else {
+                    let old = self.st.cfg.journal.deck.clone();
                     self.st.drafts.insert(f, TextBox::new(&old));
                 }
             }

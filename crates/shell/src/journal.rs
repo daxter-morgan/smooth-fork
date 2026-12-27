@@ -8,7 +8,8 @@ use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::journal::{self, Entry, Voice};
-use smooth_platform::{files, log, util, voice};
+use smooth_core::psyche;
+use smooth_platform::{files, log, util, voice, whisper};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -38,6 +39,55 @@ pub fn folder(st: &State) -> PathBuf {
         f => f.into(),
     }
 }
+/// The cards that come with Smooth. See `assets/tarot`.
+pub static CARDS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cards.rs"));
+/// Where the user's own cards are looked for, unless the settings say otherwise.
+pub fn usual_deck() -> PathBuf {
+    usual().with_file_name(if std::env::var_os("SMOOTH_HOME").is_none() { "Smooth Tarot" } else { "tarot" })
+}
+fn deck(st: &State) -> PathBuf {
+    match st.cfg.journal.deck.as_str() {
+        "" => usual_deck(),
+        f => f.into(),
+    }
+}
+fn cards(dir: &std::path::Path) -> Vec<String> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut v: Vec<String> = all.filter_map(|f| f.file_name().into_string().ok()).filter(|n| psyche::is_card(n)).take(1000).collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v
+}
+/// The card of the day that is open: from the user's folder if it has any, or else from the deck of Smooth.
+pub fn card(st: &State) -> Option<Card> {
+    if !st.cfg.journal.tarot {
+        return None;
+    }
+    let (dir, day) = (deck(st), st.journal.day);
+    let own = cards(&dir);
+    let (key, file) = match psyche::draw(day, own.len()) {
+        Some(i) => (format!("{}{}", crate::icons::CARD, dir.join(&own[i]).display()), own[i].as_str()),
+        None => {
+            let file = CARDS[psyche::draw(day, CARDS.len())?].0;
+            (format!("{}{file}", crate::icons::DECK), file)
+        }
+    };
+    Some(Card { key, name: psyche::card_name(file) })
+}
+/// Show the user a folder with cards to replace. The first time it gets those of Smooth.
+fn open_deck(dir: PathBuf) {
+    util::thread("deck", move || {
+        let _ = std::fs::create_dir_all(&dir);
+        if cards(&dir).is_empty() {
+            for (name, bytes) in CARDS {
+                if let Err(e) = std::fs::write(dir.join(name), bytes) {
+                    log::error(format!("a card cannot be saved: {:?}", e.kind()));
+                    break;
+                }
+            }
+        }
+        util::open(&dir.to_string_lossy());
+    });
+}
 /// When a day begins here, in seconds of UTC.
 pub fn midnight(d: Date) -> i64 {
     let l = d.at(0);
@@ -53,6 +103,8 @@ impl App {
         let busy = self.tape.as_ref().map(|t| t.file.clone());
         let j = &mut self.st.journal;
         (j.day, j.error, j.shut) = (day, None, false);
+        self.st.journal.card = card(&self.st);
+        self.look_for_whisper();
         match journal::load(&folder(&self.st), day, busy.as_deref()) {
             Ok((e, seen)) => (self.st.journal.entry, self.st.journal.seen) = (e, seen),
             Err(e) => {
@@ -131,6 +183,15 @@ impl App {
                 let dir = folder(&self.st);
                 let _ = std::fs::create_dir_all(&dir);
                 util::open(&dir.to_string_lossy());
+            }
+            Diary::Deck => open_deck(deck(&self.st)),
+            Diary::Whisper(true) => self.fetch_whisper(),
+            Diary::Whisper(false) => {
+                let post = self.link.post(Msg::Whisper);
+                util::thread("whisper", move || {
+                    whisper::remove();
+                    post(Ear::Missing);
+                });
             }
             Diary::Play(i) => {
                 let Some(file) = self.st.journal.entry.voices.get(i).map(|v| v.file.clone()) else { return };
@@ -229,6 +290,34 @@ impl App {
             self.write_down(t.dir, t.file);
         }
     }
+    pub fn look_for_whisper(&mut self) {
+        if !matches!(self.st.journal.ear, Ear::Fetching(_)) {
+            whisper::tidy();
+            self.st.journal.ear = if whisper::ready() { Ear::Ready } else { Ear::Missing };
+        }
+    }
+    fn fetch_whisper(&mut self) {
+        if matches!(self.st.journal.ear, Ear::Fetching(_)) {
+            return;
+        }
+        self.whisper(Ear::Fetching(0.0));
+        let post = self.link.post(Msg::Whisper);
+        util::thread("whisper", move || {
+            let told = std::cell::Cell::new(0.0);
+            let end = whisper::install(|v| {
+                if v >= told.get() + 0.01 {
+                    told.set(v);
+                    post(Ear::Fetching(v));
+                }
+            });
+            post(if end.is_ok() { Ear::Ready } else { Ear::Failed });
+        });
+    }
+    pub fn whisper(&mut self, e: Ear) {
+        self.st.journal.ear = e;
+        // It is shown in the settings too.
+        self.dirty |= topic::JOURNAL | topic::VIEW;
+    }
     fn write_down(&mut self, dir: PathBuf, file: String) {
         let j = &mut self.st.journal;
         if j.busy.contains(&file) {
@@ -239,8 +328,12 @@ impl App {
         self.dirty |= topic::JOURNAL;
         let post = self.link.post(Msg::Said);
         util::thread("transcription", move || {
-            let text = if voice::can_transcribe() {
-                voice::transcribe(&dir.join(&file)).map_err(|e| {
+            let path = dir.join(&file);
+            let better = whisper::ready().then(|| whisper::transcribe(&path).inspect_err(|e| log::error(format!("Whisper did not write down a voice note: {e}"))));
+            let text = if let Some(Ok(t)) = better {
+                Ok(t)
+            } else if voice::can_transcribe() {
+                voice::transcribe(&path).map_err(|e| {
                     log::error(format!("a voice note was not written down: {e}"));
                     tr("Windows could not write this down").to_string()
                 })

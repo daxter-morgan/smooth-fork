@@ -226,6 +226,15 @@ impl Mic {
         unsafe { self.volume.GetMute() }.is_ok_and(|m| m.as_bool())
     }
 }
+fn silence(mics: &[Mic], hushed: &mut Vec<String>) {
+    for m in mics.iter().filter(|m| !m.muted()) {
+        match unsafe { m.volume.SetMute(true, std::ptr::null()) } {
+            Ok(()) if !hushed.contains(&m.id) => hushed.push(m.id.clone()),
+            Ok(()) => {}
+            Err(e) => crate::log::warn(format!("a microphone could not be muted: {e}")),
+        }
+    }
+}
 /// Which to let speak again: those we silenced and the one in use. If none is known to be ours, all of them.
 fn wake(all: &[&str], ours: &[String], current: &str) -> Vec<bool> {
     all.iter().map(|id| ours.is_empty() || *id == current || ours.iter().any(|o| o == id)).collect()
@@ -280,6 +289,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut mics: Vec<Mic> = vec![];
         // The inputs that were silenced here.
         let mut hushed: Vec<String> = vec![];
+        // They are to be silent, and so is one that is plugged in now.
+        let mut hush = false;
         // What the output can do, by its id. It takes a moment to find out.
         let mut able: Option<(String, Vec<Format>)> = None;
         let mut refused = false;
@@ -312,6 +323,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     let _ = volume.RegisterControlChangeNotify(&on_volume);
                     mics.push(Mic { id: d.id.clone(), volume });
                 }
+                if hush {
+                    silence(&mics, &mut hushed);
+                }
             }
             let input = |e: &IMMDeviceEnumerator| e.GetDefaultAudioEndpoint(eCapture, eMultimedia).and_then(|d| d.GetId()).map(take).unwrap_or_default();
             match &next {
@@ -322,11 +336,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::MuteInputs(true) => {
-                    for m in mics.iter().filter(|m| !m.muted()) {
-                        if m.volume.SetMute(true, std::ptr::null()).is_ok() && !hushed.contains(&m.id) {
-                            hushed.push(m.id.clone());
-                        }
-                    }
+                    silence(&mics, &mut hushed);
                 }
                 Cmd::MuteInputs(false) => {
                     let ids: Vec<&str> = mics.iter().map(|m| m.id.as_str()).collect();
@@ -388,6 +398,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             }
             let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), inputs, input: input(&e), refused, ..Default::default() };
             now.input_muted = !mics.is_empty() && mics.iter().all(Mic::muted);
+            // Whoever wakes one elsewhere means it.
+            hush = now.input_muted || hush && mics.is_empty();
             if let Some(m) = mics.iter().find(|m| m.id == now.input) {
                 now.input_volume = m.volume.GetMasterVolumeLevelScalar().unwrap_or(0.0);
             }

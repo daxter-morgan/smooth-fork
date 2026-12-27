@@ -86,6 +86,10 @@ pub enum Diary {
     Write(usize),
     Delete(usize),
     Folder,
+    /// Open the folder with the cards.
+    Deck,
+    /// Fetch Whisper, or remove it.
+    Whisper(bool),
 }
 /// What to do on the meditation island.
 #[derive(Clone, Debug, PartialEq)]
@@ -258,6 +262,8 @@ pub enum Field {
     Voice(usize),
     /// Where the journal is kept.
     Folder,
+    /// Where the cards are.
+    Deck,
     /// The search in the bookmarks.
     Marks,
     /// The id of a program at Twitch.
@@ -273,6 +279,16 @@ impl Field {
     }
 }
 
+/// Whether voice notes can be written down by Whisper.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Ear {
+    #[default]
+    Missing,
+    /// How much of it is here, 0–1.
+    Fetching(f32),
+    Failed,
+    Ready,
+}
 /// The day of the journal that is open.
 #[derive(Default)]
 pub struct Journal {
@@ -291,6 +307,15 @@ pub struct Journal {
     /// Those nothing came of, and why.
     pub silent: Vec<(String, String)>,
     pub playing: Option<(String, Instant)>,
+    pub ear: Ear,
+    /// The card of this day, if there is one.
+    pub card: Option<Card>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// Its picture, for `State::icon`.
+    pub key: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -385,7 +410,10 @@ pub enum Act {
     Input(String),
     MuteInputs(bool),
     Format(os::audio::Format),
-    Block(os::privacy::Sense, bool),
+    /// Show the pinned apps, or only those that are open.
+    FoldPins,
+    /// Turn the cameras on or off.
+    Camera(bool),
     Layout(os::display::Layout),
     Rate(String, u32),
     KeepRate(bool),
@@ -487,7 +515,8 @@ impl Act {
             Act::Input(..) => "Input",
             Act::MuteInputs(..) => "MuteInputs",
             Act::Format(..) => "Format",
-            Act::Block(..) => "Block",
+            Act::FoldPins => "FoldPins",
+            Act::Camera(..) => "Camera",
             Act::Layout(..) => "Layout",
             Act::Rate(..) => "Rate",
             Act::KeepRate(..) => "KeepRate",
@@ -673,7 +702,9 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
-    pub camera: bool,
+    pub camera: os::privacy::Camera,
+    /// Windows is asking whether they may be switched.
+    pub camera_asked: bool,
     pub display: os::display::Display,
 
     pub stats: os::stats::Stats,
@@ -783,7 +814,8 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
-            camera: false,
+            camera: Default::default(),
+            camera_asked: false,
             display: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),

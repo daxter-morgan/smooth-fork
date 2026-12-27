@@ -22,6 +22,29 @@ pub fn word(day: Date) -> Word {
     w[(day.days() * 89).rem_euclid(w.len() as i64) as usize]
 }
 
+/// Which card of a deck a day draws. By chance, but the same all day.
+pub fn draw(day: Date, cards: usize) -> Option<usize> {
+    // splitmix64: neighbouring days have nothing in common.
+    let mut x = (day.days() as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (cards > 0).then(|| ((x ^ (x >> 31)) % cards as u64) as usize)
+}
+/// Whether a file can be a card.
+pub fn is_card(file: &str) -> bool {
+    file.rsplit_once('.').is_some_and(|(n, k)| !n.is_empty() && ["png", "jpg", "jpeg", "webp", "bmp"].contains(&k.to_lowercase().as_str()))
+}
+/// `07 The_Chariot.png` is The Chariot. A name that is only a number stays.
+pub fn card_name(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |x| x.0).replace('_', " ");
+    let name = stem.trim_start_matches(|c: char| c.is_ascii_digit() || " -.".contains(c)).trim();
+    if name.is_empty() { stem.trim() } else { name }.to_string()
+}
+/// What a card of the classic deck stands for.
+pub fn card_meaning(name: &str) -> Option<&'static str> {
+    include_str!("cards.txt").lines().filter_map(|l| l.split_once('|')).find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1)
+}
+
 /// Days since noon of the 1st of January 2000.
 fn since(utc: i64) -> f64 {
     (utc - 946_728_000) as f64 / 86400.0
@@ -96,6 +119,23 @@ mod tests {
     use super::*;
     fn utc(d: Date) -> i64 {
         d.at(0)
+    }
+    #[test]
+    fn a_deck_is_drawn_from_fairly() {
+        let start = Date::new(2026, 1, 1);
+        let mut seen = [0; 78];
+        (0..7800).for_each(|n| seen[draw(start.add(n), 78).unwrap()] += 1);
+        assert!(seen.iter().all(|n| (60..145).contains(n)), "{seen:?}");
+        assert_eq!(draw(start, 78), draw(start, 78));
+        assert_eq!((draw(start, 1), draw(start, 0)), (Some(0), None));
+    }
+    #[test]
+    fn cards_are_named_after_their_files() {
+        for (f, n) in [("07 The Chariot.jpg", "The Chariot"), ("the_moon.PNG", "the moon"), ("12.png", "12"), ("3-of-owls.png", "of-owls"), ("Owl.v2.png", "Owl.v2")] {
+            assert_eq!(card_name(f), n);
+        }
+        assert!(is_card("a.PNG") && !is_card("a.txt") && !is_card(".png") && !is_card("png"));
+        assert!(card_meaning("the moon").is_some() && card_meaning("The Owl").is_none());
     }
     #[test]
     fn known_moons() {

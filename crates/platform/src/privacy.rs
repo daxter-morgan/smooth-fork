@@ -1,54 +1,138 @@
-//! Which programs are using the microphone or the camera right now.
+//! Which programs are using the microphone or the camera right now, and turning cameras off.
 use crate::Post;
 use windows::core::*;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::Properties::DEVPKEY_Device_InstanceId;
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO_CAMERA;
 use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct InUse {
     /// Program paths or app ids.
     pub microphone: Vec<String>,
     pub camera: Vec<String>,
-    /// Windows gives them to no program of this user.
-    pub microphone_blocked: bool,
-    pub camera_blocked: bool,
+}
+/// The cameras of this PC, taken together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Camera {
+    #[default]
+    None,
+    On,
+    /// Every one is switched off, so no program can have it.
+    Off,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sense {
-    Microphone,
-    Camera,
+pub enum Switched {
+    Done,
+    /// The user did not give Windows permission.
+    Refused,
+    /// A program holds on to it, or Windows wants a restart.
+    Held,
 }
-impl Sense {
-    fn key(self) -> String {
-        format!("{STORE}\\{}", if self == Sense::Camera { "webcam" } else { "microphone" })
+/// Cameras that work or were switched off, by their id, and whether they are off. One that is unplugged or broken is left out.
+fn cameras() -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = vec![];
+    unsafe {
+        let mut n = 0;
+        // A camera that is off has no live interface, so all of them are looked at.
+        let all = CM_GET_DEVICE_INTERFACE_LIST_ALL_DEVICES;
+        if CM_Get_Device_Interface_List_SizeW(&mut n, &KSCATEGORY_VIDEO_CAMERA, None, all) != CR_SUCCESS {
+            return out;
+        }
+        let mut list = vec![0u16; n as usize];
+        if CM_Get_Device_Interface_ListW(&KSCATEGORY_VIDEO_CAMERA, None, &mut list, all) != CR_SUCCESS {
+            return out;
+        }
+        for face in list.split(|c| *c == 0).filter(|f| !f.is_empty()) {
+            let face = HSTRING::from_wide(face);
+            let (mut kind, mut id, mut size) = (Default::default(), [0u16; 256], 512u32);
+            if CM_Get_Device_Interface_PropertyW(&face, &DEVPKEY_Device_InstanceId, &mut kind, Some(id.as_mut_ptr().cast()), &mut size, 0) != CR_SUCCESS {
+                continue;
+            }
+            let (mut node, mut status, mut problem) = (0, Default::default(), Default::default());
+            if CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS || CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) != CR_SUCCESS {
+                continue;
+            }
+            let (id, off) = (crate::util::text(&id), problem == CM_PROB_DISABLED);
+            if (off || status.contains(DN_STARTED)) && !out.iter().any(|c| c.0 == id) {
+                out.push((id, off));
+            }
+        }
+    }
+    out
+}
+pub fn camera() -> Camera {
+    match cameras().as_slice() {
+        [] => Camera::None,
+        all if all.iter().all(|c| c.1) => Camera::Off,
+        _ => Camera::On,
     }
 }
-/// The same switches as under Privacy in the settings of Windows: one for all programs, one for those that did not
-/// come from the Store.
-fn doors(s: Sense) -> [String; 2] {
-    [s.key(), s.key() + r"\NonPackaged"]
+/// Safe to stand between quotes on a command line.
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || r"\&_{}.#-".contains(c))
 }
-/// Closed only if both are, or it would promise more than it does.
-fn blocked(s: Sense) -> bool {
-    doors(s).iter().all(|k| crate::util::reg_text(HKEY_CURRENT_USER, k, "Value").is_some_and(|v| v == "Deny"))
-}
-pub fn block(s: Sense, on: bool) -> Result<()> {
-    for k in doors(s) {
-        crate::util::reg_set_text(HKEY_CURRENT_USER, &k, "Value", if on { "Deny" } else { "Allow" })?;
+/// Turn every camera on or off. The privacy switches of Windows would need no permission, but newer versions take no
+/// notice when another program sets them, and desktop programs go on filming. A device that is off is off for all.
+/// Waits for the user, who is asked by Windows.
+pub fn switch_camera(on: bool) -> Switched {
+    if on {
+        unlock();
     }
-    Ok(())
+    // Its own tool, from its own folder: nothing else is given these rights.
+    let tool = crate::util::system_dir().join("pnputil.exe");
+    for (id, _) in cameras().iter().filter(|c| c.1 == on && plain(&c.0)) {
+        match elevated(&tool.to_string_lossy(), &format!("/{}-device \"{id}\"", if on { "enable" } else { "disable" })) {
+            Ok(0) => {}
+            Ok(code) => crate::log::warn(format!("a camera could not be switched: {code}")),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Switched::Refused,
+            Err(e) => {
+                crate::log::warn(format!("a camera could not be switched: {e}"));
+                return Switched::Held;
+            }
+        }
+    }
+    if camera() == if on { Camera::On } else { Camera::Off } {
+        Switched::Done
+    } else {
+        Switched::Held
+    }
 }
-/// Whether there is a camera at all.
-pub fn camera() -> bool {
-    let mut n = 0;
-    let found = unsafe { CM_Get_Device_Interface_List_SizeW(&mut n, &KSCATEGORY_VIDEO_CAMERA, None, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
-    // An empty list is a single zero.
-    found == CR_SUCCESS && n > 1
+/// Run a program as administrator, unseen, and wait for what it says.
+fn elevated(file: &str, args: &str) -> Result<u32> {
+    let (file, args) = (HSTRING::from(file), HSTRING::from(args));
+    let mut s = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut s)?;
+        let mut code = WAIT_TIMEOUT.0;
+        if WaitForSingleObject(s.hProcess, 30_000) == WAIT_OBJECT_0 {
+            GetExitCodeProcess(s.hProcess, &mut code)?;
+        }
+        let _ = CloseHandle(s.hProcess);
+        Ok(code)
+    }
+}
+/// The camera switches under Privacy in the settings of Windows may stand in the way of one that is on.
+fn unlock() {
+    for k in [format!(r"{STORE}\webcam"), format!(r"{STORE}\webcam\NonPackaged")] {
+        if crate::util::reg_text(HKEY_CURRENT_USER, &k, "Value").is_some_and(|v| v == "Deny") {
+            let _ = crate::util::reg_set_text(HKEY_CURRENT_USER, &k, "Value", "Allow");
+        }
+    }
 }
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
@@ -162,7 +246,7 @@ pub fn watch(post: Post<InUse>) {
                 return;
             }
             asked = true;
-            let now = InUse { microphone: using("microphone"), camera: using("webcam"), microphone_blocked: blocked(Sense::Microphone), camera_blocked: blocked(Sense::Camera) };
+            let now = InUse { microphone: using("microphone"), camera: using("webcam") };
             if now != last {
                 last = now.clone();
                 post(now);
@@ -179,6 +263,14 @@ pub fn watch(post: Post<InUse>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_ids_reach_the_command_line() {
+        assert!(plain(r"USB\VID_2E1A&PID_4C04&MI_00\8&32BE47E1&0&0000"));
+        assert!(plain(r"SWD\VCAMDEVAPI\{0.0-1}#A"));
+        for bad in ["", "a b", "a\" /force", "%PATH%", "a|b"] {
+            assert!(!plain(bad), "{bad}");
+        }
+    }
     #[test]
     fn who_is_gone_does_not_listen() {
         let run = |file: &str, family: &str, since| Running { file: file.into(), family: family.into(), since };

@@ -162,8 +162,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.well.checks[0].open = true;
             return Some(vec![]);
         }
+        "bar-fold" => {
+            st.cfg.bar.fold_pins = true;
+            st.tasks.retain(|t| !t.pinned || !t.windows.is_empty());
+            return Some(vec![]);
+        }
         "bar-shut" => {
-            (st.sound.input_muted, st.in_use.camera_blocked) = (true, true);
+            (st.sound.input_muted, st.camera) = (true, os::privacy::Camera::Off);
             return Some(vec![]);
         }
         "home" => What::Home,
@@ -253,7 +258,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             Some(("av", p)) => {
                 match p {
-                    "blocked" => (st.sound.input_muted, st.in_use.camera_blocked) = (true, true),
+                    "blocked" => (st.sound.input_muted, st.camera) = (true, os::privacy::Camera::Off),
                     "screens" => st.display.trial = Some("1".into()),
                     _ => {}
                 }
@@ -607,6 +612,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .enumerate()
         .map(|(i, id)| Task { id: id.clone(), windows: if i % 2 == 0 { (0..1 + i as isize / 3).map(|k| (i * 10) as isize + k + 1).collect() } else { vec![] }, pinned: i < 5 })
         .collect();
+    st.tasks.sort_by_key(|t| t.pinned);
+    st.cfg.bar.fold_pins = false;
     for t in &st.tasks {
         for w in &t.windows {
             st.owner.insert(*w, t.id.clone());
@@ -667,7 +674,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         refused: false,
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
-    st.camera = true;
+    st.camera = os::privacy::Camera::On;
     st.in_use.microphone = vec![r"C:\Windows\notepad.exe".into()];
     let screen = |id: &str, name: &str, w, h, rates: &[u32]| os::display::Output { id: id.into(), name: name.into(), w, h, rate: rates[0], rates: rates.to_vec() };
     st.display = os::display::Display {
@@ -764,6 +771,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.journal.day = day;
     st.journal.entry = smooth_core::journal::Entry::parse("# \n\nA long walk by the river before work. The first swallows are back, and the water was so still that they flew twice.\n\nCall Ola about the summer.\n\n## [x](2026-05-14_143208.wav)\n\nremember to ask about the tent and the big map");
     st.journal.seen = Some(String::new());
+    st.journal.card = crate::journal::card(&st);
     st.drafts.insert(Field::Journal, TextBox::new(&st.journal.entry.text));
     st.drafts.insert(Field::Voice(0), TextBox::new(&st.journal.entry.voices[0].text));
     st.well.add("Stretch every 30 min");

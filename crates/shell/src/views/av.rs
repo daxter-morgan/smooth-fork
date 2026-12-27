@@ -9,7 +9,7 @@ use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_platform::audio::closest;
 use smooth_platform::display::Layout;
-use smooth_platform::privacy::Sense;
+use smooth_platform::privacy::Camera;
 
 const W: f32 = 400.0;
 
@@ -26,7 +26,7 @@ pub fn parts(st: &State) -> Vec<Av> {
     let there = |p: &Av| match p {
         Av::Output => true,
         Av::Input => !st.sound.inputs.is_empty(),
-        Av::Camera => st.camera,
+        Av::Camera => st.camera != Camera::None,
         Av::Screens => !st.display.outputs.is_empty(),
     };
     Av::ALL.into_iter().filter(there).collect()
@@ -43,8 +43,8 @@ pub fn glyph(st: &State, p: Av) -> char {
 /// It gives nothing away.
 pub fn shut(st: &State, p: Av) -> bool {
     match p {
-        Av::Input => st.sound.input_muted || st.in_use.microphone_blocked,
-        Av::Camera => st.in_use.camera_blocked,
+        Av::Input => st.sound.input_muted,
+        Av::Camera => st.camera == Camera::Off,
         _ => false,
     }
 }
@@ -63,8 +63,7 @@ pub fn state(st: &State, p: Av) -> String {
     match p {
         Av::Output if st.sound.muted => tr("Muted").into(),
         Av::Output => percent(st.sound.volume),
-        Av::Input if st.in_use.microphone_blocked => tr("Blocked").into(),
-        Av::Camera if st.in_use.camera_blocked => tr("Blocked").into(),
+        Av::Camera if st.camera == Camera::Off => tr("Off").into(),
         Av::Input if st.sound.input_muted => tr("Muted").into(),
         Av::Input | Av::Camera if used(st, p) => tr("In use").into(),
         Av::Input | Av::Camera => tr("On").into(),
@@ -74,11 +73,10 @@ pub fn state(st: &State, p: Av) -> String {
 /// What a click on the bar does, and how to say so. The microphone and the camera are one click away; the rest needs a choice.
 pub fn press(st: &State, p: Av) -> (&'static str, Act) {
     match p {
-        // Silencing what is blocked would change nothing to be seen.
-        Av::Input if !st.in_use.microphone_blocked => (if st.sound.input_muted { tr("Unmute the microphone") } else { tr("Mute the microphone") }, Act::MuteInputs(!st.sound.input_muted)),
+        Av::Input => (if st.sound.input_muted { tr("Unmute the microphone") } else { tr("Mute the microphone") }, Act::MuteInputs(!st.sound.input_muted)),
         Av::Camera => {
-            let off = st.in_use.camera_blocked;
-            (if off { tr("Allow the camera") } else { tr("Block the camera") }, Act::Block(Sense::Camera, !off))
+            let off = st.camera == Camera::Off;
+            (if off { tr("Turn on the camera") } else { tr("Turn off the camera") }, Act::Camera(off))
         }
         p => (name(p), Act::Toggle(What::Av(p))),
     }
@@ -135,9 +133,7 @@ fn rows(st: &State, p: Av) -> Vec<Row> {
             v.push(Row::Buttons(vec![(tr("Sound settings"), Kind::Normal, Act::Url("ms-settings:sound".into()))]));
         }
         Av::Input => {
-            let off = st.in_use.microphone_blocked;
             v.push(Row::Switch(tr("Mute"), tr("Silences every microphone, whichever a program uses").into(), s.input_muted, Act::MuteInputs(!s.input_muted)));
-            v.push(Row::Switch(tr("Block for all programs"), tr("Windows does not let them have it").into(), off, Act::Block(Sense::Microphone, !off)));
             who(st, p, &mut v);
             v.push(head(tr("Volume")));
             v.push(Row::Volume(s.input_volume, g::MIC, tr("Microphone volume"), Slide::Input, s.input_muted, Act::MuteInputs(!s.input_muted)));
@@ -146,8 +142,8 @@ fn rows(st: &State, p: Av) -> Vec<Row> {
             v.push(Row::Buttons(vec![(tr("Microphone privacy"), Kind::Normal, Act::Url("ms-settings:privacy-microphone".into()))]));
         }
         Av::Camera => {
-            let off = st.in_use.camera_blocked;
-            v.push(Row::Switch(tr("Block for all programs"), tr("Windows does not let them have it").into(), off, Act::Block(Sense::Camera, !off)));
+            let off = st.camera == Camera::Off;
+            v.push(Row::Switch(tr("Turn off for all programs"), tr("Stays off after a restart. Windows asks for permission.").into(), off, Act::Camera(off)));
             who(st, p, &mut v);
             v.push(Row::Note(tr("Which camera is used is chosen in each program; Windows has no common choice.").into(), false));
             v.push(Row::Buttons(vec![
@@ -192,7 +188,6 @@ fn who(st: &State, p: Av, v: &mut Vec<Row>) {
     if !users.is_empty() {
         v.push(Row::Note(format!("{} {}", tr("In use by:"), users.join(", ")), true));
     }
-    v.push(Row::Note(tr("A program that has it already may keep it until it is started again.").into(), false));
 }
 
 fn length(st: &State, sh: &Shared, p: Av) -> f32 {

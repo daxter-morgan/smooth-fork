@@ -63,6 +63,23 @@ fn main() {
                 wait(700);
                 audio::stop_listening();
             }
+            // Mutes every microphone for a second, unless they are muted already, and wakes them again.
+            "mute" => {
+                let (say, hear) = std::sync::mpsc::channel();
+                let tx = audio::start(std::sync::Arc::new(move |s: audio::Sound| {
+                    let _ = say.send(s.input_muted);
+                }));
+                let long = std::time::Duration::from_secs(2);
+                if hear.recv_timeout(long) == Ok(false) {
+                    let _ = tx.send(audio::Cmd::MuteInputs(true));
+                    println!("muted: {:?}", hear.recv_timeout(long));
+                    wait(1000);
+                    let _ = tx.send(audio::Cmd::MuteInputs(false));
+                    println!("still muted: {:?}", hear.recv_timeout(long));
+                } else {
+                    println!("muted already, left alone");
+                }
+            }
             "display" => {
                 let tx = display::start(show("display"));
                 let _ = tx.send(display::Cmd::Refresh);
@@ -102,6 +119,15 @@ fn main() {
                     let line = speak::Line { text: "Good morning".into(), language: l.into(), slow: true };
                     println!("{l}: {:?}", speak::sound(&line).and_then(|s| s.Size()));
                 }
+                return;
+            }
+            // The same recording to Whisper, which is installed first if it is not: `probe whisper file.wav`. Set `SMOOTH_HOME`.
+            "whisper" => {
+                if !whisper::ready() {
+                    println!("installed: {:?}", whisper::install(|_| {}));
+                }
+                let p = std::path::PathBuf::from(std::env::args().nth(2).expect("a .wav file"));
+                println!("{:?}", whisper::transcribe(&p));
                 return;
             }
             "mic" => println!("ready without listening: {:?}", voice::ready()),
@@ -247,7 +273,7 @@ fn main() {
             "privacy" => {
                 privacy::watch(show("in use"));
                 wait(200);
-                println!("a camera: {}", privacy::camera());
+                println!("cameras: {:?}", privacy::camera());
             }
             _ => println!("unknown"),
         }

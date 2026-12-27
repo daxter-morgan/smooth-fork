@@ -276,6 +276,12 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// Where the programs of Windows itself are.
+pub fn system_dir() -> PathBuf {
+    let mut b = [0u16; 260];
+    unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut b)) };
+    text(&b).into()
+}
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
     use windows::Win32::Security::Cryptography::*;

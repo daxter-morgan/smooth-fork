@@ -13,8 +13,8 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, cameras, Twitch, YouTube, a VPN switch, AI plan limits, GitHub
-activity, screen time, wallpaper, and a link to the apps that start with Windows. A line parts the pinned apps from those
-that are only open; a pinned app keeps its place when it runs. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
+activity, screen time, wallpaper, and a link to the apps that start with Windows. Open apps come first. After a line
+and an arrow come the pinned ones, hidden until you press the arrow; one that runs is always there. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
 screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
@@ -47,11 +47,13 @@ recording in *Smooth Sounds* in your user folder, over and over until the time y
 
 The journal has a page for every day. It saves itself while you write, as a Markdown file in *Smooth Journal* in your user folder,
 which any program can open; it is not encrypted, and it stays when you remove Smooth. A voice note is recorded next to it and then
-written down by the speech recognition of Windows, on this PC. Above the page are a word for the day, the sign and season of the sun
-and the phase of the moon; *Settings → Bar → In the journal* chooses which, and the folder.
+written down on this PC: by Windows, or much better by [Whisper](https://github.com/ggml-org/whisper.cpp), which the journal
+offers to download once (200 MB, checked against a fixed SHA-256). Above the page are a word for the day, a tarot card, the sign and
+season of the sun and the phase of the moon; *Settings → Bar → In the journal* chooses which, and the folder. The cards are the
+[deck of 1909](assets/tarot), in the public domain; for your own, put pictures into *Smooth Tarot* in your user folder.
 
-The audio and video island shows the output, the microphone, the camera and the screens. One click mutes every microphone or
-keeps the camera from all programs; the panel changes devices, the sample rate and bit depth of the output, how the screens
+The audio and video island shows the output, the microphone, the camera and the screens. One click mutes every microphone, or
+turns the camera off for all programs, for which Windows asks permission; the panel changes devices, the sample rate and bit depth of the output, how the screens
 share the picture, and how fast they refresh.
 
 The system monitor holds the processor, memory, disks and network in one island; *Settings → Bar* has a switch for each. A click
@@ -137,7 +139,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.0.exe
+Get-FileHash .\Smooth-Setup-V1.2.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:

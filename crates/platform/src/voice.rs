@@ -41,6 +41,17 @@ pub fn length(path: &Path) -> i64 {
     std::fs::metadata(path).map_or(0, |m| m.len().saturating_sub(HEAD as u64) as i64 / (RATE as i64 * 2))
 }
 
+/// Whether one of our recordings has any sound in it, and not only the hum of the microphone.
+pub fn anything(path: &Path) -> bool {
+    let Ok(b) = std::fs::read(path) else { return false };
+    let samples = b.get(HEAD as usize..).unwrap_or(&[]).as_chunks::<2>().0;
+    // A tenth of a second at a time: one click is not a voice, and a short word is not lost in a long silence.
+    samples.chunks(RATE as usize / 10).any(|c| {
+        let loud = c.iter().map(|s| (i16::from_le_bytes(*s) as f64).powi(2)).sum::<f64>() / c.len() as f64;
+        loud.sqrt() > 60.0
+    })
+}
+
 /// Closes and stops what was started, however it ends.
 struct Running(IAudioClient);
 impl Drop for Running {
@@ -220,5 +231,19 @@ mod tests {
         assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize, b.len() - 8);
         assert_eq!((&b[36..40], u32::from_le_bytes(b[40..44].try_into().unwrap()) as usize), (&b"data"[..], b.len() - 44));
         let _ = std::fs::remove_file(p);
+    }
+    #[test]
+    fn a_hum_is_not_a_voice() {
+        let p = std::env::temp_dir().join(format!("smooth-hum-{}.wav", std::process::id()));
+        let write = |loud: i16| {
+            let hum = (0..RATE as i32).map(|i| if i % 2 == 0 { 30 } else { -30 });
+            let word = (0..RATE as i32 / 5).map(|i| if i / 40 % 2 == 0 { loud } else { -loud });
+            let data: Vec<u8> = hum.chain(word.map(i32::from)).flat_map(|s| (s as i16).to_le_bytes()).collect();
+            std::fs::write(&p, [header(data.len() as u32), data].concat()).unwrap();
+            anything(&p)
+        };
+        assert_eq!((write(30), write(400)), (false, true));
+        let _ = std::fs::remove_file(&p);
+        assert!(!anything(&p));
     }
 }

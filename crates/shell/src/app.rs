@@ -940,6 +940,13 @@ impl App {
                 st.in_use = v;
                 self.dirty |= topic::PRIVACY;
             }
+            Msg::Camera(how) => {
+                st.camera_asked = false;
+                self.look_for_camera();
+                if how == os::privacy::Switched::Held {
+                    self.say(tr("The camera could not be switched"), tr("Close the programs that use it, or restart the PC."));
+                }
+            }
             Msg::Display(d) => {
                 st.display = d;
                 self.dirty |= topic::DISPLAY;
@@ -948,6 +955,7 @@ impl App {
             Msg::Loudness(v) => self.loudness(v),
             Msg::Recorded(end) => self.recorded(end),
             Msg::Said(s) => self.said(s),
+            Msg::Whisper(e) => self.whisper(e),
             Msg::Marks(v) => self.marks_found(v),
             Msg::Twitch(turn, s) => self.twitch_said(turn, s),
             Msg::Tube(v) => self.tube_heard(v),
@@ -1358,7 +1366,7 @@ impl App {
             smooth_core::tasks::pins_first(&mut st.order, &pins);
             self.pins_were.clone_from(&pins);
         }
-        let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps, st.cfg.bar.fold_pins);
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1652,11 +1660,17 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in
-                    [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::Folder, &c.journal.folder), (Field::TwitchId, &c.services.twitch_id)]
-                {
+                for (f, t) in [
+                    (Field::Name, &c.general.name),
+                    (Field::Font, &c.look.font),
+                    (Field::Github, &c.feeds.github),
+                    (Field::Folder, &c.journal.folder),
+                    (Field::Deck, &c.journal.deck),
+                    (Field::TwitchId, &c.services.twitch_id),
+                ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                self.look_for_whisper();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
@@ -1838,6 +1852,10 @@ impl App {
         let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
         self.said = (text, Instant::now());
         if again || self.told_by_shot(&n.aumid) {
+            return;
+        }
+        // The island of the VPN shows this already.
+        if self.st.cfg.bar.order.contains(&Island::Vpn) && smooth_core::services::from_vpn(&n.aumid) {
             return;
         }
         // The agents of T3 Code are told about by `agents`, which knows the thread.

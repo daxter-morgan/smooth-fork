@@ -117,7 +117,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     for a in &st.apps {
         if let Some(s) = search::score(q, &a.name) {
             // Something already open or pinned is more likely to be meant.
-            let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
+            let known = (st.tasks.iter().any(|t| t.id == a.id) || st.pins().contains(&a.id)) as i32 * 25;
             v.push(app_hit(st, &a.id, s + known));
         }
     }
