@@ -10,6 +10,13 @@ pub struct Hit {
     pub folder: bool,
 }
 
+/// Into the recycle bin, where it can be got back from.
+pub fn recycle(path: &std::path::Path) -> bool {
+    use windows::Win32::UI::Shell::*;
+    let from: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
 /// Files and folders under the user's profile whose name contains every word of `query`.
 pub fn search(query: &str, max: u32) -> Result<Vec<Hit>> {
     let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':'], "")).filter(|w| !w.is_empty()).collect();

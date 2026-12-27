@@ -1,14 +1,22 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
+pub mod av;
 pub mod bar;
+pub mod bookmarks;
+pub mod calm;
 pub mod clips;
+pub mod events;
 pub mod home;
+pub mod journal;
 pub mod menu;
 pub mod quick;
+pub mod services;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod tongue;
 pub mod update;
 pub mod welcome;
+pub mod wellness;
 pub mod widgets;
 
 use crate::state::*;
@@ -41,6 +49,13 @@ pub mod topic {
     pub const PILL: u32 = 1 << 21;
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
+    pub const DISPLAY: u32 = 1 << 24;
+    pub const WELL: u32 = 1 << 25;
+    pub const JOURNAL: u32 = 1 << 26;
+    pub const CALM: u32 = 1 << 27;
+    pub const TONGUE: u32 = 1 << 28;
+    pub const SERVICES: u32 = 1 << 29;
+    pub const MARKS: u32 = 1 << 30;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -56,6 +71,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::System(m) => bar::metric_name(*m).into(),
+        What::Av(p) => av::name(*p).into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
@@ -76,8 +93,25 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
-        What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Island(I::System) => STATS,
+        What::System(_) => STATS | ICONS,
+        What::Island(I::Wellness) => WELL | SCREEN,
+        What::Widget(I::Wellness) => WELL | SCREEN | EDIT | VIEW,
+        What::Island(I::Cameras | I::Twitch | I::Youtube | I::Vpn) => SERVICES,
+        What::Widget(i) if i.service() => SERVICES | VIEW | CLOCK,
+        // It always says the same, too.
+        What::Island(I::Bookmarks) => 0,
+        What::Widget(I::Bookmarks) => MARKS | EDIT | VIEW,
+        What::Island(I::Calm) => CALM,
+        What::Widget(I::Calm) => CALM | VIEW,
+        What::Island(I::Language) => TONGUE,
+        What::Widget(I::Language) => TONGUE | VIEW,
+        What::Island(I::Journal) => JOURNAL | CLOCK,
+        What::Widget(I::Journal) => JOURNAL | EDIT | VIEW,
+        What::Island(I::Events) => AGENDA | CLOCK,
+        What::Widget(I::Events) => AGENDA | CLOCK | EDIT | VIEW,
+        What::Island(I::Av) => SOUND | PRIVACY | DISPLAY,
+        What::Av(_) => SOUND | PRIVACY | DISPLAY | APPS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
@@ -97,6 +131,7 @@ pub fn topics(w: &What) -> u32 {
         What::Windows(_) | What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::Settings(Page::Services) => VIEW | EDIT | SERVICES,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -141,6 +176,7 @@ pub fn key(st: &State, w: &What) -> Key {
             },
             String::new(),
         ),
+        What::Widget(I::Bookmarks) => ("marks".into(), format!("{:?}{}", st.marks.path, st.draft(Field::Marks).trim())),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
@@ -165,7 +201,15 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
+        What::Av(_) => av::size(st, sh, ctx),
+        What::Widget(smooth_core::config::Island::Wellness) => wellness::size(st, ctx),
+        What::Widget(smooth_core::config::Island::Events) => events::size(st, ctx),
+        What::Widget(smooth_core::config::Island::Journal) => journal::size(st, ctx),
+        What::Widget(smooth_core::config::Island::Calm) => calm::size(st, ctx),
+        What::Widget(smooth_core::config::Island::Language) => tongue::size(st, sh, ctx),
+        What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::size(ctx),
+        What::Widget(i) if i.service() => services::size(st, ctx, *i),
+        What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
@@ -190,7 +234,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) | What::Av(_) => 24.0,
         _ => 28.0,
     }
 }
@@ -206,7 +250,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
-        What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::Av(p) => av::draw(ui, *p),
+        What::Widget(smooth_core::config::Island::Wellness) => wellness::draw(ui),
+        What::Widget(smooth_core::config::Island::Events) => events::draw(ui),
+        What::Widget(smooth_core::config::Island::Journal) => journal::draw(ui),
+        What::Widget(smooth_core::config::Island::Calm) => calm::draw(ui),
+        What::Widget(smooth_core::config::Island::Language) => tongue::draw(ui),
+        What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::draw(ui),
+        What::Widget(i) if i.service() => services::draw(ui, *i),
+        What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
             let mut a = ui.p.area();
@@ -228,9 +280,17 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
+        What::Av(p) => av::body(ui, *p),
+        What::Widget(smooth_core::config::Island::Wellness) => wellness::body(ui),
+        What::Widget(smooth_core::config::Island::Events) => events::body(ui),
+        What::Widget(smooth_core::config::Island::Journal) => journal::body(ui),
+        What::Widget(smooth_core::config::Island::Calm) => calm::body(ui),
+        What::Widget(smooth_core::config::Island::Language) => tongue::body(ui),
+        What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::body(ui),
+        What::Widget(i) if i.service() => services::body(ui, *i),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
+        What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }
 }

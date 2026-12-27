@@ -16,6 +16,7 @@ extern "system" {
     fn sqlite3_finalize(st: *mut c_void) -> c_int;
 }
 const READONLY: c_int = 1;
+const URI: c_int = 0x40;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 
@@ -24,10 +25,25 @@ pub struct Db(*mut c_void);
 
 impl Db {
     pub fn open(path: &Path) -> Option<Db> {
-        let path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        Db::with(&path.to_string_lossy(), READONLY)
+    }
+    /// The file as it is now, even if a program keeps it locked, and without a trace next to it.
+    /// What is not in the file itself yet is not seen.
+    pub fn still(path: &Path) -> Option<Db> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~/:".contains(&b);
+        let path: String = path.to_string_lossy().replace('\\', "/").bytes().map(|b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        Db::with(&format!("file:///{path}?immutable=1"), READONLY | URI)
+    }
+    /// A new one, to be written to.
+    #[cfg(test)]
+    pub fn make(path: &Path) -> Option<Db> {
+        Db::with(&path.to_string_lossy(), 2 | 4)
+    }
+    fn with(path: &str, flags: c_int) -> Option<Db> {
+        let path = CString::new(path).ok()?;
         // It has to be closed even when opening it failed.
         let mut db = Db(null_mut());
-        let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READONLY, null()) } == 0;
+        let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, flags, null()) } == 0;
         ok.then_some(db)
     }
     /// Every value as text, nothing as an empty one. `arg` stands for `?1`. `None` when the

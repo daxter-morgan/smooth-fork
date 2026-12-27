@@ -7,9 +7,11 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
+use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 use windows::Win32::System::Com::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -17,6 +19,24 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub headphones: bool,
+}
+/// How exactly a device is fed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    /// Samples in a second.
+    pub rate: u32,
+    pub bits: u16,
+    pub channels: u16,
+}
+impl Format {
+    /// Kilobits in a second.
+    pub fn bitrate(&self) -> u32 {
+        (self.rate as u64 * self.bits as u64 * self.channels as u64 / 1000) as u32
+    }
+}
+/// The one of `all` with this rate that is closest to `bits`: not every depth goes with every rate.
+pub fn closest(all: &[Format], rate: u32, bits: u16) -> Option<Format> {
+    all.iter().filter(|f| f.rate == rate).min_by_key(|f| (f.bits.abs_diff(bits), std::cmp::Reverse(f.bits))).copied()
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
@@ -34,6 +54,17 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Microphones and the like.
+    pub inputs: Vec<Device>,
+    pub input: String,
+    pub input_volume: f32,
+    /// Not one of them can be heard.
+    pub input_muted: bool,
+    /// Of the output. Known only while someone is looking, as are those it could have.
+    pub format: Option<Format>,
+    pub formats: Vec<Format>,
+    /// The device did not take the last one.
+    pub refused: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -42,7 +73,11 @@ pub enum Cmd {
     /// Change by hundredths.
     Step(i32),
     ToggleMute,
+    /// Use this output, or this input.
     Device(String),
+    InputVolume(f32),
+    MuteInputs(bool),
+    Format(Format),
     Session(String, f32),
     SessionMute(String, bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
@@ -52,9 +87,9 @@ pub enum Cmd {
 #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
 unsafe trait IPolicyConfig: IUnknown {
     fn a(&self) -> HRESULT;
-    fn b(&self) -> HRESULT;
+    fn GetDeviceFormat(&self, id: PCWSTR, factory: BOOL, out: *mut *mut WAVEFORMATEX) -> HRESULT;
     fn c(&self) -> HRESULT;
-    fn d(&self) -> HRESULT;
+    fn SetDeviceFormat(&self, id: PCWSTR, device: *const WAVEFORMATEX, mix: *const WAVEFORMATEX) -> HRESULT;
     fn e(&self) -> HRESULT;
     fn f(&self) -> HRESULT;
     fn g(&self) -> HRESULT;
@@ -96,9 +131,9 @@ impl IMMNotificationClient_Impl for Listener_Impl {
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
+fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Device>> {
     unsafe {
-        let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let c = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
         for i in 0..c.GetCount()? {
             let d = c.Item(i)?;
@@ -109,6 +144,91 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
         }
         Ok(out)
     }
+}
+
+fn policy() -> Result<IPolicyConfig> {
+    unsafe { CoCreateInstance(&POLICY, None, CLSCTX_ALL) }
+}
+/// The format of a device and the places of its speakers.
+fn format(id: &str) -> Option<(Format, u32)> {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        policy().ok()?.GetDeviceFormat(PCWSTR(HSTRING::from(id).as_ptr()), false.into(), &mut p).ok().ok()?;
+        if p.is_null() {
+            return None;
+        }
+        let f = *p;
+        let long = f.wFormatTag as u32 == WAVE_FORMAT_EXTENSIBLE && f.cbSize as usize >= size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>();
+        let (bits, mask) = if long {
+            let x = *(p as *const WAVEFORMATEXTENSIBLE);
+            (x.Samples.wValidBitsPerSample, x.dwChannelMask)
+        } else {
+            (f.wBitsPerSample, 0)
+        };
+        CoTaskMemFree(Some(p as _));
+        Some((Format { rate: f.nSamplesPerSec, bits, channels: f.nChannels }, mask))
+    }
+}
+fn wave(f: Format, room: u16, mask: u32, kind: GUID) -> WAVEFORMATEXTENSIBLE {
+    let block = f.channels * room / 8;
+    WAVEFORMATEXTENSIBLE {
+        Format: WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
+            nChannels: f.channels,
+            nSamplesPerSec: f.rate,
+            nAvgBytesPerSec: f.rate * block as u32,
+            nBlockAlign: block,
+            wBitsPerSample: room,
+            cbSize: (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16,
+        },
+        Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: f.bits },
+        dwChannelMask: mask,
+        SubFormat: kind,
+    }
+}
+/// How the device wants this format, if it can do it. Some keep 24 bits in the room of 32.
+fn fitting(c: &IAudioClient, f: Format, mask: u32) -> Option<WAVEFORMATEXTENSIBLE> {
+    let rooms: &[u16] = if f.bits == 24 { &[24, 32] } else { &[f.bits] };
+    rooms.iter().map(|r| wave(f, *r, mask, KSDATAFORMAT_SUBTYPE_PCM)).find(|w| unsafe { c.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, w as *const _ as _, None) } == S_OK)
+}
+const RATES: [u32; 8] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
+/// What the device can do. Asking neither plays nor changes anything.
+fn formats(d: &IMMDevice, now: Format, mask: u32) -> Vec<Format> {
+    let Ok(c) = (unsafe { d.Activate::<IAudioClient>(CLSCTX_ALL, None) }) else { return vec![now] };
+    let all = RATES.iter().flat_map(|r| [16, 24, 32].map(|b| Format { rate: *r, bits: b, ..now }));
+    let mut v: Vec<_> = all.filter(|f| *f == now || fitting(&c, *f, mask).is_some()).collect();
+    if !v.contains(&now) {
+        v.push(now);
+        v.sort_by_key(|f| (f.rate, f.bits));
+    }
+    v
+}
+fn set_format(d: &IMMDevice, id: &str, f: Format) -> bool {
+    let Some((now, mask)) = format(id) else { return false };
+    let want = Format { channels: now.channels, ..f };
+    unsafe {
+        let Ok(c) = d.Activate::<IAudioClient>(CLSCTX_ALL, None) else { return false };
+        let Some(w) = fitting(&c, want, mask) else { return false };
+        // Windows mixes in floating point, whatever the device gets.
+        let mix = wave(Format { bits: 32, ..want }, 32, mask, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+        let done = policy().is_ok_and(|p| p.SetDeviceFormat(PCWSTR(HSTRING::from(id).as_ptr()), &w as *const _ as _, &mix as *const _ as _).is_ok());
+        done && format(id).is_some_and(|n| n.0 == want)
+    }
+}
+
+/// The volume of an input.
+struct Mic {
+    id: String,
+    volume: IAudioEndpointVolume,
+}
+impl Mic {
+    fn muted(&self) -> bool {
+        unsafe { self.volume.GetMute() }.is_ok_and(|m| m.as_bool())
+    }
+}
+/// Which to let speak again: those we silenced and the one in use. If none is known to be ours, all of them.
+fn wake(all: &[&str], ours: &[String], current: &str) -> Vec<bool> {
+    all.iter().map(|id| ours.is_empty() || *id == current || ours.iter().any(|o| o == id)).collect()
 }
 
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
@@ -157,6 +277,12 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_device: IMMNotificationClient = Listener(own.clone()).into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        let mut mics: Vec<Mic> = vec![];
+        // The inputs that were silenced here.
+        let mut hushed: Vec<String> = vec![];
+        // What the output can do, by its id. It takes a moment to find out.
+        let mut able: Option<(String, Vec<Format>)> = None;
+        let mut refused = false;
         let mut last = Sound::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
@@ -176,8 +302,49 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
-            if let Some((d, v, _)) = &open {
+            let inputs = devices(&e, eCapture).unwrap_or_default();
+            if !mics.iter().map(|m| &m.id).eq(inputs.iter().map(|d| &d.id)) {
+                for m in mics.drain(..) {
+                    let _ = m.volume.UnregisterControlChangeNotify(&on_volume);
+                }
+                for d in &inputs {
+                    let Ok(volume) = e.GetDevice(&HSTRING::from(&d.id)).and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)) else { continue };
+                    let _ = volume.RegisterControlChangeNotify(&on_volume);
+                    mics.push(Mic { id: d.id.clone(), volume });
+                }
+            }
+            let input = |e: &IMMDeviceEnumerator| e.GetDefaultAudioEndpoint(eCapture, eMultimedia).and_then(|d| d.GetId()).map(take).unwrap_or_default();
+            match &next {
+                Cmd::InputVolume(x) => {
+                    let current = input(&e);
+                    if let Some(m) = mics.iter().find(|m| m.id == current) {
+                        let _ = m.volume.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
+                    }
+                }
+                Cmd::MuteInputs(true) => {
+                    for m in mics.iter().filter(|m| !m.muted()) {
+                        if m.volume.SetMute(true, std::ptr::null()).is_ok() && !hushed.contains(&m.id) {
+                            hushed.push(m.id.clone());
+                        }
+                    }
+                }
+                Cmd::MuteInputs(false) => {
+                    let ids: Vec<&str> = mics.iter().map(|m| m.id.as_str()).collect();
+                    for (m, _) in mics.iter().zip(wake(&ids, &hushed, &input(&e))).filter(|m| m.1) {
+                        let _ = m.volume.SetMute(false, std::ptr::null());
+                    }
+                    hushed.clear();
+                }
+                _ => {}
+            }
+            if let Some((d, v, id)) = &open {
                 match &next {
+                    Cmd::Format(f) => {
+                        refused = !set_format(d, id, *f);
+                        if refused {
+                            crate::log::warn("the output did not take the format");
+                        }
+                    }
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
                         let _ = v.SetMute(*x <= 0.001, std::ptr::null());
@@ -208,22 +375,34 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             }
             match &next {
                 Cmd::Device(id) => {
-                    if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
+                    refused = false;
+                    if let Ok(p) = policy() {
                         let id = HSTRING::from(id);
                         for role in [eConsole, eMultimedia, eCommunications] {
                             let _ = p.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role).ok();
                         }
                     }
                 }
-                Cmd::Watch(w) => watch = *w,
+                Cmd::Watch(w) => (watch, refused) = (*w, false),
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), inputs, input: input(&e), refused, ..Default::default() };
+            now.input_muted = !mics.is_empty() && mics.iter().all(Mic::muted);
+            if let Some(m) = mics.iter().find(|m| m.id == now.input) {
+                now.input_volume = m.volume.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+            }
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
                     now.sessions = sessions(d);
+                    if let Some((f, mask)) = format(&now.device) {
+                        if able.as_ref().is_none_or(|a| a.0 != now.device || !a.1.contains(&f)) {
+                            able = Some((now.device.clone(), formats(d, f, mask)));
+                        }
+                        now.format = Some(f);
+                        now.formats = able.as_ref().map(|a| a.1.clone()).unwrap_or_default();
+                    }
                 }
             }
             if now != last {
@@ -242,7 +421,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             while let Ok(c) = rx.try_recv() {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
-                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
+                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) | (Cmd::InputVolume(_), Cmd::InputVolume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     _ => {
@@ -375,6 +554,27 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_rate_brings_a_depth_it_can_do() {
+        let f = |rate, bits| Format { rate, bits, channels: 2 };
+        let all = [f(48_000, 16), f(48_000, 24), f(192_000, 16)];
+        assert_eq!(closest(&all, 48_000, 24), Some(f(48_000, 24)));
+        assert_eq!(closest(&all, 192_000, 24), Some(f(192_000, 16)));
+        assert_eq!(closest(&all, 96_000, 24), None);
+        assert_eq!(f(48_000, 24).bitrate(), 2304);
+    }
+    #[test]
+    fn formats_say_how_long_they_are() {
+        let w = wave(Format { rate: 48_000, bits: 24, channels: 2 }, 32, 3, KSDATAFORMAT_SUBTYPE_PCM);
+        let (block, second, extra) = (w.Format.nBlockAlign, w.Format.nAvgBytesPerSec, w.Format.cbSize);
+        assert_eq!((block, second, extra), (8, 384_000, 22));
+    }
+    #[test]
+    fn what_was_silent_before_stays_silent() {
+        let ours = ["a".to_string()];
+        assert_eq!(wake(&["a", "b", "c"], &ours, "c"), [true, false, true]);
+        assert_eq!(wake(&["a", "b"], &[], "a"), [true, true], "silenced by somebody else, or before a restart");
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

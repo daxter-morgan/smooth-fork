@@ -12,7 +12,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
+**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, cameras, Twitch, YouTube, a VPN switch, AI plan limits, GitHub
 activity, screen time, wallpaper, and a link to the apps that start with Windows. A line parts the pinned apps from those
 that are only open; a pinned app keeps its place when it runs. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
@@ -20,7 +20,42 @@ screen, at the bottom or at the top, and always in the middle, whatever is on it
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
-The memory and processor islands list the programs that take the most. A click on one offers to quit it, or to end it if it no longer answers.
+The wellness island counts how long you have been sitting, how long a video has been playing and how long you have looked at the
+screen, and reminds you of water and of anything else you add. It cannot see you: every now and then it asks whether you still
+sit, and five minutes away from the computer count as having got up.
+
+The events island is for what comes round: an oil change, a check-up, a filter. Write *oil change in 3 months* and it is in the
+calendar every three months, and says so when it is near, until you switch it off. Both lists are encrypted on the disk.
+
+The language island shows a sentence in the language you choose, and another one after a while. Pointing at it tells what it means;
+the speaker reads it aloud, if Windows has a voice for that language (*Settings → Time & language → Speech → Manage voices*).
+
+The bookmarks island lists what is saved in Brave, Chrome, Edge, Vivaldi, Opera, Arc, Firefox and their kin, with the same folders. Type to
+search all of them at once; a link opens in your default browser. They are only read, each time the panel opens. Only pages of the web are listed.
+
+Services have islands of their own, and a page in the settings, *Services*:
+
+- **Cameras** opens the live view of Ring, or any page of your own, in a small window above the bar. Pages have to be https, unless they are in your
+  own network. Blink has no live view for browsers. This needs WebView2, which is part of Windows 11.
+- **Twitch** shows who is live among those you follow. It takes a free Client ID: register a *Public* program at
+  [dev.twitch.tv](https://dev.twitch.tv/console/apps/create), paste the ID, and confirm the code. The key to the account is kept encrypted.
+- **YouTube** shows new videos and broadcasts of the channels you add, without an account or a key. News may take a quarter of an hour or so.
+- **ExpressVPN** shows whether it is on, switches it, and starts it if need be, through the `expressvpnctl` that comes with it.
+
+The meditation island plays white, pink and brown noise, waves, rain and tones from 40 to 963 Hz, all made on the spot, and any
+recording in *Smooth Sounds* in your user folder, over and over until the time you set is up.
+
+The journal has a page for every day. It saves itself while you write, as a Markdown file in *Smooth Journal* in your user folder,
+which any program can open; it is not encrypted, and it stays when you remove Smooth. A voice note is recorded next to it and then
+written down by the speech recognition of Windows, on this PC. Above the page are a word for the day, the sign and season of the sun
+and the phase of the moon; *Settings → Bar → In the journal* chooses which, and the folder.
+
+The audio and video island shows the output, the microphone, the camera and the screens. One click mutes every microphone or
+keeps the camera from all programs; the panel changes devices, the sample rate and bit depth of the output, how the screens
+share the picture, and how fast they refresh.
+
+The system monitor holds the processor, memory, disks and network in one island; *Settings → Bar* has a switch for each. A click
+on a part opens more about it. For the processor and memory that includes the programs that take the most, and a click on one offers to quit it, or to end it if it no longer answers.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
@@ -133,11 +168,11 @@ Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, Dece
 | From starting it to seeing the bar | 120–150 ms |
 | Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
 | Private memory, three screens | 37 MB |
-| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
+| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the processor, memory and disks in the system monitor |
 | The guard process | under 1 MB |
 
 The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
+time at rest comes from reading the load for the system monitor every two seconds, and from the sound wave while music plays.
 
 ## Privacy
 

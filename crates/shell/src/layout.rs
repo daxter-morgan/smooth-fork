@@ -13,11 +13,12 @@ pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
-/// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
+/// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps` and `ctx.metrics`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
+    (ctx.metrics, ctx.tight) = (st.cfg.bar.metrics.len(), false);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // The apps take what the others leave.
     let n = st.tasks.len();
@@ -29,9 +30,22 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
+        // First everyone draws in a little.
+        if !ctx.tight {
+            ctx.tight = true;
+            items.iter_mut().filter(|i| i.kind != Island::Apps).for_each(|i| i.w = bar::size(st, sh, *ctx, i.kind).0);
+            continue;
+        }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
         let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
         let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
+        // The system island gets shorter first.
+        if out == Island::System && ctx.metrics > 1 {
+            ctx.metrics -= 1;
+            let w = bar::size(st, sh, *ctx, out).0;
+            items.iter_mut().filter(|i| i.kind == out).for_each(|i| i.w = w);
+            continue;
+        }
         items.retain(|i| i.kind != out);
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
@@ -89,7 +103,7 @@ mod tests {
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
-        (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
+        (Ctx { apps: 0, metrics: 4, tight: false, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -126,6 +140,19 @@ mod tests {
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
         }
+    }
+    #[test]
+    fn the_system_island_gets_shorter_before_it_goes() {
+        let sh = shared();
+        let mut st = screen(0.0, 0.0).1;
+        st.cfg.bar.metrics = smooth_core::config::Metric::ALL.to_vec();
+        let mut seen = vec![];
+        for w in (600..2000).step_by(20) {
+            let mut ctx = screen(w as f32, 900.0).0;
+            let there = islands(&st, &sh, &mut ctx, None).iter().any(|i| i.0 == Island::System);
+            seen.push(if there { ctx.metrics } else { 0 });
+        }
+        assert!(seen.is_sorted() && (0..=4).all(|n| seen.contains(&n)), "{seen:?}");
     }
     #[test]
     fn panels_and_menus_stay_on_the_screen() {

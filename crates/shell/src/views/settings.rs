@@ -1,5 +1,5 @@
 //! Settings. Each page is a list of rows; every change applies at once.
-use super::bar::{limit, utc};
+use super::bar::{limit, metric_name, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
@@ -28,6 +28,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Services => (g::LINK, tr("Services")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -172,10 +173,18 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Status => tr("Clock and status"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
-        Island::Memory => tr("Memory"),
-        Island::Cpu => tr("Processor"),
-        Island::Disk => tr("Disks"),
-        Island::Network => tr("Network"),
+        Island::System => tr("System monitor"),
+        Island::Av => tr("Audio and video"),
+        Island::Wellness => tr("Wellness"),
+        Island::Events => tr("Events"),
+        Island::Journal => tr("Journal"),
+        Island::Language => tr("Language"),
+        Island::Calm => tr("Meditation"),
+        Island::Bookmarks => tr("Bookmarks"),
+        Island::Cameras => tr("Cameras"),
+        Island::Twitch => "Twitch",
+        Island::Youtube => "YouTube",
+        Island::Vpn => "ExpressVPN",
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -237,12 +246,27 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            if cfg.bar.order.contains(&Island::System) {
+                l.section(tr("In the system monitor"));
+                for m in Metric::ALL {
+                    l.switch(metric_name(m), "", cfg.bar.metrics.contains(&m), Act::Set(Rc::new(move |c| c.bar.flip_metric(m))));
+                }
+            }
+            if cfg.bar.order.contains(&Island::Journal) {
+                l.section(tr("In the journal"));
+                l.toggle(tr("Word of the day"), "", cfg.journal.word, |c| c.journal.word ^= true);
+                l.toggle(tr("Sun and seasons"), tr("Its sign of the zodiac, and the next equinox or solstice"), cfg.journal.sun, |c| c.journal.sun ^= true);
+                l.toggle(tr("Phase of the moon"), "", cfg.journal.moon, |c| c.journal.moon ^= true);
+                l.toggle(tr("Write down voice notes"), tr("Windows does it on this PC; nothing is sent anywhere"), cfg.journal.transcribe, |c| c.journal.transcribe ^= true);
+                l.field(tr("Folder"), tr("Entries stay where they were written"), Field::Folder, &crate::journal::usual().to_string_lossy());
+            }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !i.service()) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.flip(i))));
             }
+            l.button(tr("Cameras, Twitch, YouTube and VPN"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
             l.section(tr("Apps"));
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
@@ -419,17 +443,67 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
+        Page::Services => {
+            let s = &cfg.services;
+            l.section(tr("On the bar"));
+            for i in Island::SERVICES {
+                l.switch(island_name(i), "", cfg.bar.order.contains(&i), Act::Set(Rc::new(move |c| c.bar.flip(i))));
+            }
+            l.section(tr("Cameras"));
+            for (i, cam) in s.cameras.iter().enumerate() {
+                l.button(&cam.name, &short_url(&cam.url), tr("Remove"), {
+                    let gone = s.cameras[i].clone();
+                    Act::Set(Rc::new(move |c| c.services.cameras.retain(|x| *x != gone)))
+                });
+            }
+            l.field(tr("Add a page"), tr("Ring, or a name and an address that shows a camera"), Field::CameraPage, "Door https://…");
+            l.note(tr("Pages open in a window above the bar and remember who is signed in. Blink has no live view for browsers, only its app for phones."));
+            l.section("Twitch");
+            match &st.twitch.door {
+                Door::In(name) => l.button(tr("Connected"), name, tr("Disconnect"), Act::Serve(Serve::Leave)),
+                door => {
+                    l.button(
+                        tr("1. Register a program"),
+                        tr("Free: any name, http://localhost as address, type Public"),
+                        tr("Open the page"),
+                        Act::Url("https://dev.twitch.tv/console/apps/create".into()),
+                    );
+                    l.field(tr("2. Its Client ID"), tr("Paste it here"), Field::TwitchId, "Client ID");
+                    let (sub, label) = match door {
+                        Door::Code(code, _) => (format!("{} {code}", tr("Confirm this code on the page:")), tr("Start again")),
+                        Door::Knocking => (tr("Asking Twitch…").to_string(), tr("Start again")),
+                        Door::Shut(why) if !why.is_empty() => (why.clone(), tr("Connect")),
+                        Door::Shut(_) => (tr("Nothing came of it").to_string(), tr("Connect")),
+                        _ => (tr("It may see whom you follow, and nothing else").to_string(), tr("Connect")),
+                    };
+                    l.button(tr("3. Connect"), &sub, label, Act::Serve(Serve::Join));
+                }
+            }
+            l.toggle(tr("Tell me who goes live"), "", s.twitch_tell, |c| c.services.twitch_tell ^= true);
+            l.section("YouTube");
+            l.field(tr("Add a channel"), tr("Its @name or address, or subscriptions.csv from Google Takeout"), Field::Channel, "@name");
+            for ch in &s.youtube {
+                let gone = ch.id.clone();
+                l.button(if ch.name.is_empty() { &ch.id } else { &ch.name }, "", tr("Remove"), Act::Set(Rc::new(move |c| c.services.youtube.retain(|x| x.id != gone))));
+            }
+            l.toggle(tr("Tell me about new videos and broadcasts"), "", s.youtube_tell, |c| c.services.youtube_tell ^= true);
+            l.toggle(tr("Shorts too"), "", s.shorts, |c| c.services.shorts ^= true);
+            l.section("ExpressVPN");
+            l.note(tr("It is switched by the program that comes with it. Choose the place to connect to in its own window."));
+        }
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.note(tr("What you copy, codes and the addresses of calendars are encrypted for your Windows account."));
+            l.note(tr("The journal has a folder of its own, with plain files that any program of yours can read."));
             l.section(tr("What goes online"));
             l.note(if UPDATES {
                 tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser.")
             } else {
                 tr("Only what you switch on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser.")
             });
+            l.note(tr("Services too are asked only while they are on the bar: Twitch with your account, YouTube without one, and pages with cameras when you open them."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {

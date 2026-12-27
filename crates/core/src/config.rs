@@ -1,6 +1,7 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::services::{Camera, Channel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -87,10 +88,29 @@ pub enum Island {
     Status,
     Pill,
     Apps,
-    Memory,
-    Cpu,
-    Disk,
-    Network,
+    /// The load of the computer, all in one. What of it: `Bar::metrics`.
+    System,
+    /// Sound, microphone, camera and screens.
+    Av,
+    /// Sitting, water, videos and other things to be reminded of.
+    Wellness,
+    /// What comes round after days, weeks or months.
+    Events,
+    /// A page for every day.
+    Journal,
+    /// A sentence in the language one learns.
+    Language,
+    /// Calming sounds.
+    Calm,
+    /// Links saved in the browsers.
+    Bookmarks,
+    /// Pages with cameras.
+    Cameras,
+    /// Who is live.
+    Twitch,
+    /// New videos, and who is live there.
+    Youtube,
+    Vpn,
     Ai,
     Github,
     ScreenTime,
@@ -100,12 +120,50 @@ pub enum Island {
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Startup];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::System,
+        Island::Av,
+        Island::Wellness,
+        Island::Events,
+        Island::Journal,
+        Island::Language,
+        Island::Calm,
+        Island::Bookmarks,
+        Island::Cameras,
+        Island::Twitch,
+        Island::Youtube,
+        Island::Vpn,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Startup,
+    ];
+    /// Those that depend on a service. They have a page of their own in the settings.
+    pub const SERVICES: [Island; 4] = [Island::Cameras, Island::Twitch, Island::Youtube, Island::Vpn];
+    pub fn service(self) -> bool {
+        Island::SERVICES.contains(&self)
+    }
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
+}
+
+/// One part of the system island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Metric {
+    Cpu,
+    Memory,
+    Disk,
+    Network,
+}
+impl Metric {
+    pub const ALL: [Metric; 4] = [Metric::Cpu, Metric::Memory, Metric::Disk, Metric::Network];
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -121,6 +179,84 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub journal: JournalCfg,
+    pub language: LanguageCfg,
+    pub calm: CalmCfg,
+    pub services: ServicesCfg,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServicesCfg {
+    /// The id of the program the user registered with Twitch. It is no secret.
+    pub twitch_id: String,
+    pub twitch_tell: bool,
+    pub youtube_tell: bool,
+    pub shorts: bool,
+    /// The window with a camera stays above the others.
+    pub camera_on_top: bool,
+    /// Its size; 0 until it was changed.
+    pub camera_size: (i32, i32),
+    /// The one shown last.
+    pub camera: usize,
+    pub youtube: Vec<Channel>,
+    pub cameras: Vec<Camera>,
+}
+impl Default for ServicesCfg {
+    fn default() -> Self {
+        Self { twitch_id: String::new(), twitch_tell: true, youtube_tell: true, shorts: true, camera_on_top: true, camera_size: (0, 0), camera: 0, youtube: vec![], cameras: vec![Camera::ring()] }
+    }
+}
+/// More would take too long to ask.
+pub const MOST_CHANNELS: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanguageCfg {
+    /// Its code; empty until one is chosen.
+    pub learn: String,
+    /// Minutes until the next sentence.
+    pub every: i64,
+    pub meaning: bool,
+    /// Read new sentences aloud, without being asked.
+    pub aloud: bool,
+}
+impl Default for LanguageCfg {
+    fn default() -> Self {
+        Self { learn: String::new(), every: 30, meaning: true, aloud: false }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CalmCfg {
+    /// The last one, as `calm::Sound` writes it.
+    pub sound: String,
+    pub volume: f32,
+    /// 0 plays until it is stopped.
+    pub minutes: i64,
+}
+impl Default for CalmCfg {
+    fn default() -> Self {
+        Self { sound: "ocean".into(), volume: 0.45, minutes: 10 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JournalCfg {
+    /// What stands above the entry.
+    pub word: bool,
+    pub sun: bool,
+    pub moon: bool,
+    /// Write down what is said in voice notes.
+    pub transcribe: bool,
+    /// Empty for the usual one.
+    pub folder: String,
+}
+impl Default for JournalCfg {
+    fn default() -> Self {
+        Self { word: true, sun: true, moon: true, transcribe: true, folder: String::new() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,6 +299,8 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// What the system island shows, from left to right.
+    pub metrics: Vec<Metric>,
     pub all_screens: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
@@ -176,6 +314,16 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// The link to the startup apps was put on the bar once. Whoever takes it off does not get it back.
     pub startup_offered: bool,
+    /// The same of the audio and video island.
+    pub av_offered: bool,
+    pub wellness_offered: bool,
+    pub events_offered: bool,
+    pub journal_offered: bool,
+    pub language_offered: bool,
+    pub calm_offered: bool,
+    pub bookmarks_offered: bool,
+    /// All four of them.
+    pub services_offered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -289,7 +437,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Startup, Status, Pill, Apps, Ai],
+            order: vec![System, Av, Startup, Wellness, Events, Journal, Language, Calm, Bookmarks, Status, Pill, Apps, Ai],
+            metrics: vec![Metric::Cpu, Metric::Memory, Metric::Disk],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
@@ -300,6 +449,14 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             startup_offered: true,
+            av_offered: true,
+            wellness_offered: true,
+            events_offered: true,
+            journal_offered: true,
+            language_offered: true,
+            calm_offered: true,
+            bookmarks_offered: true,
+            services_offered: true,
         }
     }
 }
@@ -348,10 +505,50 @@ impl Ai {
         }
     }
 }
+impl Bar {
+    /// Switch an island on or off.
+    pub fn flip(&mut self, i: Island) {
+        if self.order.contains(&i) {
+            self.order.retain(|x| *x != i);
+            return;
+        }
+        self.order.push(i);
+        if i == Island::System && self.metrics.is_empty() {
+            self.metrics = Bar::default().metrics;
+        }
+    }
+    /// Show or hide a part of the system island. Without any there is no island either.
+    pub fn flip_metric(&mut self, m: Metric) {
+        if self.metrics.contains(&m) {
+            self.metrics.retain(|x| *x != m);
+        } else {
+            self.metrics.push(m);
+        }
+        if self.metrics.is_empty() {
+            self.order.retain(|x| *x != Island::System);
+        }
+    }
+}
+/// The processor, memory, disks and network used to be islands of their own. They become one, where the first of
+/// them was, and it shows what was on the bar, in the same order.
+fn join_metrics(t: &mut toml::Table) {
+    let Some(bar) = t.get_mut("bar").and_then(|b| b.as_table_mut()) else { return };
+    let Some(order) = bar.get_mut("order").and_then(|o| o.as_array_mut()) else { return };
+    let old = |v: &toml::Value| v.as_str().is_some_and(|s| ["cpu", "memory", "disk", "network"].contains(&s));
+    let Some(at) = order.iter().position(old) else { return };
+    let found: Vec<_> = order.iter().filter(|v| old(v)).cloned().collect();
+    order.retain(|v| !old(v));
+    if !order.iter().any(|v| v.as_str() == Some("system")) {
+        order.insert(at, "system".into());
+    }
+    bar.entry("metrics").or_insert(found.into());
+}
+
 impl Config {
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
-        let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
+        let Ok(mut t) = text.parse::<toml::Table>() else { return Config::default() };
+        join_metrics(&mut t);
         fn section<T: for<'a> Deserialize<'a> + Default + Serialize>(t: &toml::Table, k: &str) -> T {
             let Some(v) = t.get(k) else { return T::default() };
             if let Ok(x) = v.clone().try_into() {
@@ -379,19 +576,43 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            journal: section(&t, "journal"),
+            language: section(&t, "language"),
+            calm: section(&t, "calm"),
+            services: section(&t, "services"),
         };
         c.repair();
-        // An arrangement from before there was such an island.
+        // An arrangement from before there were such islands.
         let bar = t.get("bar").and_then(|b| b.as_table());
-        if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key("startup_offered")) && !c.bar.order.contains(&Island::Startup) {
-            let at = c.bar.order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-            c.bar.order.insert(at, Island::Startup);
+        for (island, offered) in [
+            (Island::Startup, "startup_offered"),
+            (Island::Av, "av_offered"),
+            (Island::Wellness, "wellness_offered"),
+            (Island::Events, "events_offered"),
+            (Island::Journal, "journal_offered"),
+            (Island::Language, "language_offered"),
+            (Island::Calm, "calm_offered"),
+            (Island::Bookmarks, "bookmarks_offered"),
+            (Island::Cameras, "services_offered"),
+            (Island::Twitch, "services_offered"),
+            (Island::Youtube, "services_offered"),
+            (Island::Vpn, "services_offered"),
+        ] {
+            if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key(offered)) && !c.bar.order.contains(&island) {
+                let at = c.bar.order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
+                c.bar.order.insert(at, island);
+            }
         }
         c
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        let mut seen = std::collections::HashSet::new();
+        self.bar.metrics.retain(|m| seen.insert(*m));
+        if self.bar.metrics.is_empty() {
+            self.bar.order.retain(|i| *i != Island::System);
+        }
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -402,6 +623,16 @@ impl Config {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        self.language.every = self.language.every.clamp(1, 1440);
+        self.calm.minutes = self.calm.minutes.clamp(0, 24 * 60);
+        self.calm.volume = if self.calm.volume.is_finite() { self.calm.volume.clamp(0.0, 1.0) } else { 0.45 };
+        let s = &mut self.services;
+        // Those that are locked are looked at once they are open.
+        s.cameras.retain(|c| c.url.starts_with("locked:") || crate::services::may_show(&c.url));
+        s.camera = s.camera.min(s.cameras.len().saturating_sub(1));
+        let mut seen = std::collections::HashSet::new();
+        s.youtube.retain(|c| seen.insert(c.id.clone()));
+        s.youtube.truncate(MOST_CHANNELS);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
@@ -439,11 +670,55 @@ mod tests {
         assert_eq!(Config::parse("not toml ["), Config::default());
     }
     #[test]
-    fn the_startup_link_is_offered_once() {
+    fn new_islands_are_offered_once() {
         let mut c = Config::parse("[bar]\norder = [\"cpu\", \"pill\", \"apps\", \"status\"]\n");
-        assert_eq!(c.bar.order, [Island::Cpu, Island::Startup, Island::Pill, Island::Apps, Island::Status]);
-        c.bar.order.retain(|i| *i != Island::Startup);
+        assert_eq!(
+            c.bar.order,
+            [
+                Island::System,
+                Island::Startup,
+                Island::Av,
+                Island::Wellness,
+                Island::Events,
+                Island::Journal,
+                Island::Language,
+                Island::Calm,
+                Island::Bookmarks,
+                Island::Cameras,
+                Island::Twitch,
+                Island::Youtube,
+                Island::Vpn,
+                Island::Pill,
+                Island::Apps,
+                Island::Status
+            ]
+        );
+        c.bar.order.retain(|i| !matches!(i, Island::Startup | Island::Av | Island::Wellness | Island::Events | Island::Journal | Island::Language | Island::Calm | Island::Bookmarks) && !i.service());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "taken off, it stays off");
+    }
+    #[test]
+    fn the_islands_of_the_computer_become_one() {
+        use Metric::*;
+        let c = Config::parse("[bar]\norder = [\"github\", \"network\", \"cpu\", \"pill\", \"cpu\", \"apps\", \"memory\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nservices_offered = true\n");
+        assert_eq!(c.bar.order, [Island::Github, Island::System, Island::Pill, Island::Apps, Island::Status]);
+        assert_eq!(c.bar.metrics, [Network, Cpu, Memory]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "once is enough");
+        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nservices_offered = true\n");
+        assert!(!c.bar.order.contains(&Island::System), "whoever had none gets none");
+    }
+    #[test]
+    fn the_system_island_goes_with_its_last_part() {
+        let mut b = Bar { metrics: vec![Metric::Disk], ..Bar::default() };
+        b.flip_metric(Metric::Cpu);
+        assert_eq!(b.metrics, [Metric::Disk, Metric::Cpu]);
+        b.flip_metric(Metric::Disk);
+        assert!(b.order.contains(&Island::System));
+        b.flip_metric(Metric::Cpu);
+        assert!(!b.order.contains(&Island::System));
+        b.flip(Island::System);
+        assert!(b.order.contains(&Island::System) && !b.metrics.is_empty());
+        let c = Config::parse("[bar]\norder = [\"system\", \"pill\"]\nmetrics = []\n");
+        assert!(!c.bar.order.contains(&Island::System));
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {
@@ -458,6 +733,17 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn services_are_kept_in_order() {
+        let mut c = Config::default();
+        let ch = Channel { id: "UC1".into(), name: "Ada".into() };
+        (c.services.youtube, c.services.camera) = (vec![ch.clone(), ch.clone()], 7);
+        c.services.cameras.push(Camera { name: "Bad".into(), url: "http://example.com".into() });
+        c.repair();
+        assert_eq!((c.services.youtube.len(), c.services.cameras.len(), c.services.camera), (1, 1, 0));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert!(!Config::default().bar.order.iter().any(|i| i.service()), "a new arrangement begins without them");
     }
     #[test]
     fn values_are_clamped() {

@@ -2,15 +2,18 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Seat};
+use smooth_core::color::Color;
+use smooth_core::config::{Count, Island, Metric, Seat};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::wins::Win;
 
-const PAD: f32 = 18.0;
+pub const PAD: f32 = 18.0;
 const TOP: usize = 6;
+/// The parts of an island that has several, at the top of its panel.
+pub const TILES: f32 = 62.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -23,10 +26,13 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let cols = n.min(4) as f32;
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0).min(max))
         }
+        What::System(_) => {
+            // The same for all parts, so that the tiles stay under the pointer.
+            let disks = if st.cfg.bar.metrics.contains(&Metric::Disk) { st.stats.disks.len() as f32 * 72.0 + 40.0 } else { 0.0 };
+            let tiles = if st.cfg.bar.metrics.len() > 1 { TILES + 12.0 } else { 0.0 };
+            (380.0, (PAD * 2.0 + 30.0 + tiles + disks.max(92.0 + 34.0 + TOP as f32 * 38.0)).min(max))
+        }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -44,7 +50,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
 fn windows<'s>(st: &'s State, id: &str) -> Vec<&'s Win> {
     st.wins.iter().filter(|w| st.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
 }
-fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
+pub fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
@@ -57,6 +63,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
     let mut a = ui.p.area().inset(PAD, PAD);
     let i = match w {
         What::Weather => return weather(ui, a),
+        What::System(m) => return system(ui, a, *m),
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
@@ -68,68 +75,6 @@ pub fn draw(ui: &mut Ui, w: &What) {
         _ => return,
     };
     match i {
-        Island::Memory => {
-            let s = &st.stats;
-            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
-            big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
-        }
-        Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
-            let mut r = a.cut_top(80.0);
-            a.cut_top(12.0);
-            ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
-            }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
-        }
-        Island::Network => {
-            title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
-            let r = a.cut_top(138.0);
-            a.cut_top(12.0);
-            ui.card(r);
-            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
-            for (k, col) in [(0, c.accent), (1, c.good)] {
-                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
-                while h.len() < 60 {
-                    h.insert(0, 0.0);
-                }
-                ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
-            }
-            ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
-                ui.card(r);
-                ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
-                ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
-            }
-        }
-        Island::Disk => {
-            title(ui, &mut a, tr("Disks"), "");
-            a.cut_top(4.0);
-            for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
-                ui.card(r);
-                let mut q = r.inset(14.0, 11.0);
-                let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(110.0), 12.0, 400, c.dim);
-                ui.text(&name, t, 13.0, 600, c.text);
-                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
-                let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
-                ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
-            }
-            a.cut_top(6.0);
-            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
-        }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
@@ -157,6 +102,108 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         _ => {}
+    }
+}
+
+/// The picture of a part, its name, how it is, the colour for that, whether it is the open one, and where it leads.
+type Tile = (char, &'static str, String, Color, bool, What);
+pub fn tiles(ui: &mut Ui, a: Rect, all: Vec<Tile>) {
+    let c = ui.c;
+    for (r, (glyph, name, value, col, on, to)) in a.columns(all.len(), 8.0).into_iter().zip(all) {
+        ui.p.fill(r, 14.0, if on { c.raised } else { c.card });
+        ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 20.0), 16.0, if on || col == c.bad { col } else { c.dim });
+        ui.center(&value, rect(r.x + 3.0, r.y + 33.0, r.w - 6.0, 20.0), 12.5, 600, if on { c.text } else { c.dim });
+        let t = ui.spot(r, name, 14.0, Act::Open(to));
+        (t.role, t.detail) = (Role::Radio(on), value);
+    }
+}
+
+/// The panel of the system island: a tile for each part that is on the bar, and more about one of them.
+fn system(ui: &mut Ui, mut a: Rect, m: Metric) {
+    let (st, c) = (ui.st, ui.c);
+    let s = &st.stats;
+    let mut h = a.cut_top(24.0);
+    a.cut_top(6.0);
+    ui.icon_button(h.cut_right(26.0).center(30.0, 30.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
+    h.cut_right(8.0);
+    let right = match m {
+        Metric::Memory => format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)),
+        Metric::Network if st.net.name.is_empty() => tr("Not connected").into(),
+        Metric::Network => st.net.name.clone(),
+        _ => String::new(),
+    };
+    title(ui, &mut h, metric_name(m), &right);
+    let all = &st.cfg.bar.metrics;
+    if all.len() > 1 {
+        let tile = |x: &Metric| {
+            let (glyph, value, col) = match x {
+                Metric::Cpu => (g::CPU, percent(s.cpu), load_color(&c, s.cpu)),
+                Metric::Memory => (g::MEMORY, percent(memory(st)), load_color(&c, memory(st))),
+                Metric::Disk => (g::DISK, percent(disk(st)), load_color(&c, disk(st))),
+                Metric::Network => (g::NETWORK, speed(s.down), c.accent),
+            };
+            (glyph, metric_name(*x), value, col, *x == m, What::System(*x))
+        };
+        tiles(ui, a.cut_top(TILES), all.iter().map(tile).collect());
+        a.cut_top(12.0);
+    }
+    match m {
+        Metric::Memory => {
+            big(ui, &mut a, memory(st), tr("in use"));
+            top(ui, a, true);
+        }
+        Metric::Cpu => {
+            let mut r = a.cut_top(80.0);
+            a.cut_top(12.0);
+            ui.card(r);
+            r = r.inset(14.0, 12.0);
+            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+            while h.len() < 60 {
+                h.insert(0, 0.0);
+            }
+            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
+            top(ui, a, false);
+        }
+        Metric::Network => {
+            let below = a.cut_bottom(62.0);
+            a.cut_bottom(12.0);
+            let r = a;
+            ui.card(r);
+            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+            for (k, col) in [(0, c.accent), (1, c.good)] {
+                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
+                while h.len() < 60 {
+                    h.insert(0, 0.0);
+                }
+                ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
+            }
+            ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
+            for (r, (l, v, col)) in below.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+                ui.card(r);
+                ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
+                ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
+                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+            }
+        }
+        Metric::Disk => {
+            let foot = a.cut_bottom(34.0);
+            for d in &st.stats.disks {
+                let r = a.cut_top(72.0).inset(0.0, 4.0);
+                ui.card(r);
+                let mut q = r.inset(14.0, 11.0);
+                let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+                let mut t = q.cut_top(20.0);
+                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(110.0), 12.0, 400, c.dim);
+                ui.text(&name, t, 13.0, 600, c.text);
+                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
+                let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
+                ui.p.fill(b, 3.5, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+                ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+            }
+            ui.button(foot, None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+        }
     }
 }
 

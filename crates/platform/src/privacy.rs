@@ -1,7 +1,9 @@
 //! Which programs are using the microphone or the camera right now.
 use crate::Post;
 use windows::core::*;
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO_CAMERA;
 use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
@@ -12,6 +14,41 @@ pub struct InUse {
     /// Program paths or app ids.
     pub microphone: Vec<String>,
     pub camera: Vec<String>,
+    /// Windows gives them to no program of this user.
+    pub microphone_blocked: bool,
+    pub camera_blocked: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sense {
+    Microphone,
+    Camera,
+}
+impl Sense {
+    fn key(self) -> String {
+        format!("{STORE}\\{}", if self == Sense::Camera { "webcam" } else { "microphone" })
+    }
+}
+/// The same switches as under Privacy in the settings of Windows: one for all programs, one for those that did not
+/// come from the Store.
+fn doors(s: Sense) -> [String; 2] {
+    [s.key(), s.key() + r"\NonPackaged"]
+}
+/// Closed only if both are, or it would promise more than it does.
+fn blocked(s: Sense) -> bool {
+    doors(s).iter().all(|k| crate::util::reg_text(HKEY_CURRENT_USER, k, "Value").is_some_and(|v| v == "Deny"))
+}
+pub fn block(s: Sense, on: bool) -> Result<()> {
+    for k in doors(s) {
+        crate::util::reg_set_text(HKEY_CURRENT_USER, &k, "Value", if on { "Deny" } else { "Allow" })?;
+    }
+    Ok(())
+}
+/// Whether there is a camera at all.
+pub fn camera() -> bool {
+    let mut n = 0;
+    let found = unsafe { CM_Get_Device_Interface_List_SizeW(&mut n, &KSCATEGORY_VIDEO_CAMERA, None, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
+    // An empty list is a single zero.
+    found == CR_SUCCESS && n > 1
 }
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
@@ -68,6 +105,10 @@ fn running() -> Vec<Running> {
     }
     out
 }
+/// Is there a program with this file name?
+pub fn is_running(file: &str) -> bool {
+    running().iter().any(|r| r.file.eq_ignore_ascii_case(file))
+}
 /// Windows notes when a program begins and when it stops. One that crashes or is ended never stops, and would
 /// be listening for years. So it has to be there still, and to have been there when it began: started
 /// again since, it has not asked for anything yet. In doubt it counts.
@@ -121,12 +162,12 @@ pub fn watch(post: Post<InUse>) {
                 return;
             }
             asked = true;
-            let now = InUse { microphone: using("microphone"), camera: using("webcam") };
+            let now = InUse { microphone: using("microphone"), camera: using("webcam"), microphone_blocked: blocked(Sense::Microphone), camera_blocked: blocked(Sense::Camera) };
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            match WaitForSingleObject(e, if last == InUse::default() { INFINITE } else { STILL }) {
+            match WaitForSingleObject(e, if last.microphone.is_empty() && last.camera.is_empty() { INFINITE } else { STILL }) {
                 WAIT_OBJECT_0 => asked = false,
                 WAIT_TIMEOUT => {}
                 _ => return,

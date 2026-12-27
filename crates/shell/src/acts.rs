@@ -5,13 +5,14 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::due;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, log, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, display, log, media, net, notify, power, privacy, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -296,6 +297,60 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
+            Act::Input(id) => {
+                self.st.sound.input.clone_from(&id);
+                let _ = self.to.audio.send(audio::Cmd::Device(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::MuteInputs(on) => {
+                self.st.sound.input_muted = on;
+                let _ = self.to.audio.send(audio::Cmd::MuteInputs(on));
+                self.dirty |= topic::SOUND;
+            }
+            // What came of it is shown when it is known; a device can say no.
+            Act::Format(f) => {
+                let _ = self.to.audio.send(audio::Cmd::Format(f));
+            }
+            Act::Block(what, on) => {
+                if privacy::block(what, on).is_err() {
+                    log::warn("a permission of Windows could not be changed");
+                    self.say(tr("Windows did not allow it"), "");
+                }
+            }
+            Act::Layout(l) => {
+                let _ = self.to.display.send(display::Cmd::Layout(l));
+            }
+            Act::Rate(id, hz) => {
+                let _ = self.to.display.send(display::Cmd::Rate(id, hz));
+            }
+            Act::KeepRate(yes) => {
+                let _ = self.to.display.send(display::Cmd::Keep(yes));
+            }
+            Act::Check(i, what) => {
+                let w = &mut self.st.well;
+                match what {
+                    Do::Done => w.done(i),
+                    Do::Flip => w.flip(i),
+                    Do::Step(up) => w.step(i, up),
+                    Do::Delete => w.delete(i),
+                }
+                self.well_changed();
+            }
+            Act::Stand(up) => {
+                self.st.well.stand(up);
+                self.well_changed();
+            }
+            Act::DueNew(e) => {
+                self.st.due_new = e;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Due(i, what) => self.due(i, what),
+            Act::Journal(what) => self.journal(what),
+            Act::Calm(what) => self.calming(what),
+            Act::Lesson(what) => self.lesson(what),
+            Act::Serve(what) => self.serve(what),
+            Act::Marks(Marking::Into(i)) => self.go_to_marks(|p| p.push(i)),
+            Act::Marks(Marking::Back) => self.go_to_marks(|p| p.truncate(p.len().saturating_sub(1))),
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
@@ -500,6 +555,34 @@ impl App {
         self.dirty |= topic::AGENDA;
     }
 
+    fn well_changed(&mut self) {
+        self.unsaved.well = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::WELL;
+    }
+    fn dues_changed(&mut self) {
+        self.unsaved.dues = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::AGENDA | topic::VIEW;
+    }
+    fn due(&mut self, i: usize, what: DueDo) {
+        let today = self.st.today();
+        let Some(d) = self.st.dues.get_mut(i) else { return };
+        match what {
+            DueDo::Done => d.done(today),
+            DueDo::Flip => d.flip(today),
+            DueDo::Repeat(r) => d.set_repeat(r),
+            DueDo::Shift(n) => d.shift(n),
+            DueDo::Ahead(n) => d.ahead = n,
+            DueDo::Open => self.st.due_open = (self.st.due_open != Some(i)).then_some(i),
+            DueDo::Delete => {
+                self.st.dues.remove(i);
+                self.st.due_open = None;
+            }
+        }
+        self.dues_changed();
+    }
+
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
         let text = self.st.draft(f).trim().to_string();
@@ -528,6 +611,19 @@ impl App {
                     }
                 }
                 clear(self);
+            }
+            Field::Check => {
+                if self.st.well.add(&text) {
+                    clear(self);
+                    self.well_changed();
+                }
+            }
+            Field::Due => {
+                if let Some(d) = due::parse(&text, self.st.today(), self.st.due_new) {
+                    clear(self);
+                    self.st.dues.push(d);
+                    self.dues_changed();
+                }
             }
             Field::Timer => {
                 if let Some(s) = quickadd::duration(&text) {
@@ -582,7 +678,20 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Folder | Field::TwitchId => self.set_field(None),
+            // The best one, as in Start.
+            Field::Marks => {
+                let url = smooth_core::bookmarks::find(&self.st.marks.all, &text, 1).first().map(|f| f.url.to_string());
+                if let Some(u) = url {
+                    self.act(Act::Url(u), self.keyboard());
+                }
+            }
+            Field::Channel | Field::CameraPage => {
+                if !text.trim().is_empty() {
+                    self.service_field(f, &text.clone());
+                }
+            }
+            Field::Journal | Field::Voice(_) => {}
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -592,6 +701,19 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Folder => {
+                let t = t.trim_matches('"').to_string();
+                if t.is_empty() || std::path::Path::new(&t).is_absolute() {
+                    // What was written so far belongs to the old one.
+                    if self.save_journal() {
+                        self.set(|c| c.journal.folder = t);
+                    }
+                } else {
+                    let old = self.st.cfg.journal.folder.clone();
+                    self.st.drafts.insert(f, TextBox::new(&old));
+                }
+            }
+            Field::TwitchId => self.set(|c| c.services.twitch_id = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

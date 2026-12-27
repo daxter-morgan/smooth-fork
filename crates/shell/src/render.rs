@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Island, Metric};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -83,6 +83,89 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "well-asks" => {
+            st.well.checks[0].open = true;
+            What::Widget(Island::Wellness)
+        }
+        "event-open" => {
+            st.due_open = Some(0);
+            What::Widget(Island::Events)
+        }
+        "journal-write" => {
+            st.field = Some(Field::Journal);
+            if let Some(t) = st.drafts.get_mut(&Field::Journal) {
+                t.place(20, false);
+                t.place(125, true);
+            }
+            st.journal.recording = Some((std::time::Instant::now() - std::time::Duration::from_secs(12), 0.3));
+            What::Widget(Island::Journal)
+        }
+        "twitch-code" => {
+            st.twitch = Twitch { door: Door::Code("ABCDEFGH".into(), "https://www.twitch.tv/activate".into()), ..Default::default() };
+            What::Widget(Island::Twitch)
+        }
+        "twitch-new" => {
+            st.twitch = Twitch::default();
+            What::Widget(Island::Twitch)
+        }
+        "vpn-off" => {
+            (st.vpn, st.vpn_error) = (Default::default(), "ExpressVPN did not answer".into());
+            What::Widget(Island::Vpn)
+        }
+        "marks-folder" => {
+            st.marks.path = vec![0];
+            What::Widget(Island::Bookmarks)
+        }
+        "marks-search" => {
+            st.drafts.insert(Field::Marks, TextBox::new("re"));
+            st.field = Some(Field::Marks);
+            What::Widget(Island::Bookmarks)
+        }
+        "marks-none" => {
+            st.marks.all.clear();
+            What::Widget(Island::Bookmarks)
+        }
+        "bar-services" => {
+            st.cfg.bar.order = vec![Island::Cameras, Island::Twitch, Island::Youtube, Island::Vpn, Island::Status, Island::Pill, Island::Apps];
+            return Some(vec![]);
+        }
+        "language-voice" => {
+            st.cfg.language.learn = "ja".into();
+            st.tongue.voices = vec!["ja-JP".into()];
+            What::Widget(Island::Language)
+        }
+        "language-new" => {
+            st.cfg.language.learn.clear();
+            What::Widget(Island::Language)
+        }
+        "calm-own" => {
+            st.calm.files = ["Humpback whales.mp3", "Tibetan bells.flac", "Night in the forest.wav"].map(String::from).to_vec();
+            st.calm.on = Some(smooth_core::calm::Sound::Tone(528));
+            st.calm.until = Some(std::time::Instant::now() + std::time::Duration::from_secs(8 * 60 - 5));
+            What::Widget(Island::Calm)
+        }
+        "bar-practice" => {
+            st.cfg.bar.order = vec![Island::Language, Island::Calm, Island::Status, Island::Pill, Island::Apps];
+            st.tongue.voices = vec!["es-ES".into()];
+            return Some(vec![]);
+        }
+        // An arrangement that has been offered every new island.
+        "bar-all" => {
+            st.cfg.bar.order = smooth_core::config::Config::parse("[bar]\norder = [\"system\", \"pill\", \"apps\", \"status\"]\n").bar.order;
+            return Some(vec![]);
+        }
+        "bar-usual" => {
+            st.cfg.bar.order = smooth_core::config::Bar::default().order;
+            return Some(vec![]);
+        }
+        "bar-asks" => {
+            st.well.checks[0].open = true;
+            return Some(vec![]);
+        }
+        "bar-shut" => {
+            (st.sound.input_muted, st.in_use.camera_blocked) = (true, true);
+            return Some(vec![]);
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -163,6 +246,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
+            Some(("system", m)) => {
+                own_programs(st);
+                st.cfg.bar.metrics = Metric::ALL.to_vec();
+                What::System(Metric::ALL.into_iter().find(|x| format!("{x:?}").to_lowercase() == m)?)
+            }
+            Some(("av", p)) => {
+                match p {
+                    "blocked" => (st.sound.input_muted, st.in_use.camera_blocked) = (true, true),
+                    "screens" => st.display.trial = Some("1".into()),
+                    _ => {}
+                }
+                What::Av(Av::ALL.into_iter().find(|x| format!("{x:?}").to_lowercase() == p).unwrap_or(Av::Input))
+            }
             Some(("widget", i)) => {
                 own_programs(st);
                 What::Widget(island(i)?)
@@ -265,7 +361,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { apps: 10, metrics: 4, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -403,7 +499,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, metrics: 4, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
@@ -441,7 +537,27 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Startup, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![
+        Island::Wallpaper,
+        Island::Github,
+        Island::System,
+        Island::Av,
+        Island::Wellness,
+        Island::Events,
+        Island::Journal,
+        Island::Language,
+        Island::Calm,
+        Island::Bookmarks,
+        Island::Cameras,
+        Island::Twitch,
+        Island::Youtube,
+        Island::Vpn,
+        Island::Startup,
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Ai,
+    ];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -535,13 +651,30 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
+    let format = |rate, bits| os::audio::Format { rate, bits, channels: 2 };
     let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
+        inputs: vec![dev("m", "Desk microphone", false), dev("n", "Headset", true)],
+        input: "m".into(),
+        input_volume: 0.8,
+        input_muted: false,
+        format: Some(format(48_000, 24)),
+        formats: [44_100, 48_000, 96_000, 192_000].into_iter().flat_map(|r| [format(r, 16), format(r, 24)]).collect(),
+        refused: false,
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+    };
+    st.camera = true;
+    st.in_use.microphone = vec![r"C:\Windows\notepad.exe".into()];
+    let screen = |id: &str, name: &str, w, h, rates: &[u32]| os::display::Output { id: id.into(), name: name.into(), w, h, rate: rates[0], rates: rates.to_vec() };
+    st.display = os::display::Display {
+        outputs: vec![screen("1", "Main screen", 2560, 1440, &[144, 120, 60]), screen("2", "Side screen", 1920, 1080, &[60, 50])],
+        connected: 2,
+        layout: Some(os::display::Layout::Extend),
+        ..Default::default()
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
@@ -592,6 +725,52 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
+    st.dues = ["Oil change in 3 months", "Check-up 14 June 15:00 every year", "Water filter every 6 weeks", "Library books today once", "Old newsletter"]
+        .iter()
+        .filter_map(|t| smooth_core::due::parse(t, day, st.due_new))
+        .collect();
+    st.dues[4].on = false;
+    st.cfg.language.learn = "es".into();
+    let stream = |login: &str, name: &str, game: &str, title: &str, viewers| smooth_core::services::Stream {
+        id: login.into(),
+        login: login.into(),
+        name: name.into(),
+        title: title.into(),
+        game: game.into(),
+        viewers,
+        since: 0,
+    };
+    st.twitch.door = Door::In("ada".into());
+    st.twitch.live = vec![stream("quiethours", "QuietHours", "Music", "Piano until midnight", 1840), stream("rookend", "RookEnd", "Chess", "Endgames for everyone", 312)];
+    let saved = r#"{"roots":{"bookmark_bar":{"children":[
+        {"name":"Recipes","children":[{"name":"Rye bread","url":"https://bread.example/rye"},{"name":"Pierogi","url":"https://www.dinner.example/p"}]},
+        {"name":"Work","children":[{"name":"Board","url":"https://board.example/"}]},
+        {"name":"The Rust Programming Language","url":"https://www.rust-lang.org/"},
+        {"name":"Timetable of the trains","url":"https://trains.example/today"}]},
+        "other":{"children":[{"name":"Read this later","url":"https://essays.example/1"}]}}}"#;
+    let source = |browser: &str, profile: &str| smooth_core::bookmarks::Source { browser: browser.into(), profile: profile.into(), marks: smooth_core::bookmarks::chromium(saved).unwrap_or_default() };
+    st.marks = Marks { all: vec![source("Brave", ""), source("Chrome", "Ada"), source("Chrome", "Work"), source("Firefox", "")], path: vec![], ready: true };
+    let channel = |id: &str, name: &str| smooth_core::services::Channel { id: id.into(), name: name.into() };
+    st.cfg.services.youtube = vec![channel("UC1", "Workshop by the Sea"), channel("UC2", "Slow Trains")];
+    let clip = |id: &str, title: &str, channel: &str, ago: i64| smooth_core::services::Clip { id: id.into(), title: title.into(), channel: channel.into(), at: os::util::now() - ago, short: false };
+    let known = |clips, live| smooth_core::services::Known { clips, live, ..Default::default() };
+    st.tube
+        .known
+        .insert("UC1".into(), known(vec![clip("a", "Restoring an old boat, part 4", "Workshop by the Sea", 2400), clip("b", "Sharpening without fear", "Workshop by the Sea", 3 * 86400)], None));
+    st.tube.known.insert("UC2".into(), known(vec![clip("c", "Over the mountains at dawn", "Slow Trains", 30000)], Some(("d".into(), "Night train to the north".into()))));
+    st.tube.looked = os::util::now() - 5000;
+    st.tube_new = st.tube.looked;
+    st.vpn = (smooth_core::services::Vpn::On, "USA New Jersey 1".into());
+    st.journal.day = day;
+    st.journal.entry = smooth_core::journal::Entry::parse("# \n\nA long walk by the river before work. The first swallows are back, and the water was so still that they flew twice.\n\nCall Ola about the summer.\n\n## [x](2026-05-14_143208.wav)\n\nremember to ask about the tent and the big map");
+    st.journal.seen = Some(String::new());
+    st.drafts.insert(Field::Journal, TextBox::new(&st.journal.entry.text));
+    st.drafts.insert(Field::Voice(0), TextBox::new(&st.journal.entry.voices[0].text));
+    st.well.add("Stretch every 30 min");
+    for (c, m) in st.well.checks.iter_mut().zip([31, 48, 22, 70, 12]) {
+        c.gone = m * 60;
+    }
+    (st.well.glasses, st.well.watched) = (3, 95 * 60);
     st.weather = Some(Weather {
         temp: 17.0,
         feels: 15.4,

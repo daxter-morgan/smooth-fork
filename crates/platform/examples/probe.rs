@@ -4,6 +4,10 @@ use std::time::Instant;
 fn show<T: std::fmt::Debug>(what: &'static str) -> Post<T> {
     std::sync::Arc::new(move |v| println!("{what}: {v:?}"))
 }
+fn calm_failed(tx: std::sync::mpsc::Sender<()>) -> Post<()> {
+    let tx = std::sync::Mutex::new(tx);
+    std::sync::Arc::new(move |_| tx.lock().unwrap().send(()).unwrap())
+}
 fn wait(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
@@ -59,10 +63,56 @@ fn main() {
                 wait(700);
                 audio::stop_listening();
             }
+            "display" => {
+                let tx = display::start(show("display"));
+                let _ = tx.send(display::Cmd::Refresh);
+                wait(1500);
+                println!("would work: {:?}", display::rehearse());
+            }
             "media" => {
                 let _tx = media::start(show("track"));
                 wait(900);
             }
+            // A recording to text, with each recogniser: `probe voice file.wav`.
+            "voice" => {
+                let p = std::path::PathBuf::from(std::env::args().nth(2).expect("a .wav file"));
+                println!("{} s, can {}", voice::length(&p), voice::can_transcribe());
+                for t in voice::recognisers() {
+                    let at = std::time::Instant::now();
+                    println!("{:?} in {:?}", voice::with(&t, &p), at.elapsed());
+                }
+            }
+            // Everything but the sound itself: volume zero, and speech only as bytes.
+            "calm" => {
+                use smooth_core::calm::*;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let tx = calm_failed(tx);
+                let p = calm::start(tx);
+                p.send(calm::Cmd::Volume(0.0)).unwrap();
+                p.send(calm::Cmd::Play(calm::Source::Made(Maker::new(&Sound::Ocean).unwrap()))).unwrap();
+                wait(1500);
+                println!("made: failed {}", rx.try_recv().is_ok());
+                for f in std::env::args().skip(2) {
+                    p.send(calm::Cmd::Play(calm::Source::File(f.clone().into()))).unwrap();
+                    wait(2500);
+                    println!("{}: failed {}", util::file_stem(&f), rx.try_recv().is_ok());
+                }
+                println!("voices {:?}", speak::voices());
+                for l in ["en", "es"] {
+                    let line = speak::Line { text: "Good morning".into(), language: l.into(), slow: true };
+                    println!("{l}: {:?}", speak::sound(&line).and_then(|s| s.Size()));
+                }
+                return;
+            }
+            "mic" => println!("ready without listening: {:?}", voice::ready()),
+            "video" => unsafe {
+                use windows::Win32::System::Power::*;
+                println!("screen held {}, watching {}", media::screen_held(), media::watching());
+                SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+                println!("held by this program: {}", media::screen_held());
+                SetThreadExecutionState(ES_CONTINUOUS);
+                println!("let go: {}", media::screen_held());
+            },
             "net" => {
                 let tx = net::start(show("net"));
                 let _ = tx.send(net::Cmd::Scan);
@@ -136,9 +186,68 @@ fn main() {
                 println!("{} choices", wallpaper::choices(60).len());
             }
             "web" => println!("{:?}", web::get("https://api.open-meteo.com/v1/forecast?latitude=52&longitude=21&current=temperature_2m").map(|t| t.len())),
+            // How many, not which.
+            "marks" => {
+                for (i, s) in bookmarks::all().iter().enumerate() {
+                    println!("{i}: {}, {} at the top, {} links", s.browser, s.marks.len(), smooth_core::bookmarks::count(&s.marks));
+                }
+            }
+            // Only listens; it switches nothing.
+            "vpn" => {
+                println!("its window is there: {}", vpn::running());
+                let w = vpn::watch(std::sync::Arc::new(|(s, r)| println!("{s:?} {r:?}")));
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                drop(w);
+            }
+            "tube" => {
+                use smooth_core::services as s;
+                for who in ["@LofiGirl", "@NASA", "@nobody-has-this-name-0000"] {
+                    let page = web::get_until(&s::channel_page(who).unwrap(), |b| b.len() > 1 << 20);
+                    let Some(c) = page.ok().and_then(|p| s::channel(&p)) else {
+                        println!("{who}: not found");
+                        continue;
+                    };
+                    let list = |b| web::get(&s::feed_url(&c.id, b)).map(|x| s::clips(&x)).unwrap_or_default();
+                    let mut read = 0;
+                    let page = web::get_until(&format!("https://www.youtube.com/channel/{}/live", c.id), |b| {
+                        read = b.len();
+                        b.len() > 850_000 && b.len() % 4 == 0 && s::live(&String::from_utf8_lossy(b)).is_some()
+                    });
+                    println!("{c:?}: {} videos, {} broadcasts, {:?} after {read} bytes", list(false).len(), list(true).len(), page.ok().and_then(|p| s::live(&p)));
+                }
+            }
+            "twitch" => println!("{:?}", web::ask("https://id.twitch.tv/oauth2/device", &[("X-Test", "1")], Some("client_id=nobodyatall000000000&scopes=user%3Aread%3Afollows"))),
+            // Beside the screens, so that it is in nobody's way.
+            "page" => {
+                let l = webview::Look {
+                    name: "A page".into(),
+                    url: "https://example.com/".into(),
+                    home: std::env::temp_dir().join("smooth-probe-page"),
+                    at: (-9000, 100, 700, 500),
+                    dark: true,
+                    on_top: false,
+                };
+                webview::open(
+                    l,
+                    std::sync::Arc::new(|e| {
+                        println!(
+                            "{}",
+                            match e {
+                                webview::Event::Opened => "opened".into(),
+                                webview::Event::Closed(s) => format!("closed {s:?}"),
+                                webview::Event::Failed => "failed".to_string(),
+                            }
+                        )
+                    }),
+                );
+                std::thread::sleep(std::time::Duration::from_secs(9));
+                webview::close();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
             "privacy" => {
                 privacy::watch(show("in use"));
                 wait(200);
+                println!("a camera: {}", privacy::camera());
             }
             _ => println!("unknown"),
         }

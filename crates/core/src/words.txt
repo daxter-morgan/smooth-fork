@@ -1,0 +1,186 @@
+abeyance|noun|A state of being set aside for a while.
+accord|noun|Agreement; being in harmony.
+acumen|noun|The ability to judge well and quickly.
+adroit|adjective|Clever and skilful, with the hands or the mind.
+alacrity|noun|Cheerful readiness to do something.
+ambivalent|adjective|Having two opposite feelings about the same thing.
+ameliorate|verb|To make something bad a little better.
+amity|noun|Friendly relations between people.
+anchor|noun|What keeps someone steady when things move.
+aplomb|noun|Calm confidence in a difficult moment.
+apricity|noun|The warmth of the sun in winter.
+ardent|adjective|Full of warm, strong feeling.
+aspire|verb|To direct one's hopes towards something great.
+assuage|verb|To make an unpleasant feeling less strong.
+attune|verb|To become aware of, and in tune with, something.
+auspicious|adjective|Suggesting that things will go well.
+balm|noun|Something that soothes and heals.
+beatific|adjective|Showing great and quiet joy.
+benevolent|adjective|Wishing others well and acting on it.
+blithe|adjective|Happy and without a care.
+bucolic|adjective|Of the pleasant side of life in the country.
+buoyant|adjective|Cheerful and hard to push down.
+cadence|noun|The rhythm in which sounds or days follow one another.
+candour|noun|Being open and honest.
+catharsis|noun|Relief that comes from letting strong feelings out.
+celerity|noun|Swiftness of movement.
+chrysalis|noun|A sheltered stage in which something is changing.
+clarity|noun|Being easy to see or to understand.
+clemency|noun|Mildness, of a judge or of the weather.
+cogent|adjective|Clear, logical and convincing.
+comity|noun|Courtesy and consideration towards others.
+compunction|noun|A prick of conscience.
+conviviality|noun|The friendly liveliness of good company.
+cosy|adjective|Giving warmth, comfort and ease.
+crepuscular|adjective|Of twilight, or active in it.
+curiosity|noun|The wish to know more.
+dauntless|adjective|Not to be frightened off.
+deliberate|adjective|Done on purpose and without hurry.
+denouement|noun|The end of a story, where the knots come undone.
+diaphanous|adjective|So light and thin that light comes through.
+diligent|adjective|Working with care and patience.
+discern|verb|To see or notice what is not obvious.
+dulcet|adjective|Sweet and soothing to hear.
+ebullient|adjective|Bubbling over with energy and cheer.
+efflorescence|noun|Bursting into flower.
+effervescent|adjective|Bubbly, of a drink or a person.
+elated|adjective|Very happy and proud.
+eloquent|adjective|Expressing something fluently and movingly.
+elysian|adjective|Of a perfect happiness.
+embolden|verb|To give someone courage.
+empathy|noun|Feeling with someone else.
+endure|verb|To last, or to bear with patience.
+enthral|verb|To hold someone's whole attention.
+ephemeral|adjective|Lasting only a very short time.
+epiphany|noun|A moment in which something suddenly becomes clear.
+equanimity|noun|Calmness of mind, whatever happens.
+equipoise|noun|An even balance of forces or interests.
+ethereal|adjective|So delicate that it seems not of this world.
+eudaimonia|noun|The happiness of a life lived well.
+euphony|noun|A pleasing sound, above all of words.
+evanescent|adjective|Soon fading out of sight or memory.
+exuberant|adjective|Full of energy and joy.
+fathom|verb|To understand after much thought.
+felicity|noun|Great happiness; also a well-found expression.
+fervour|noun|Great warmth of feeling.
+finesse|noun|Skill and delicacy in handling something.
+flourish|verb|To grow and do very well.
+forbearance|noun|Patience and restraint with others.
+forthright|adjective|Direct and honest.
+fortitude|noun|Courage in pain or trouble.
+gambol|verb|To run and jump about playfully.
+genial|adjective|Friendly and cheerful.
+gloaming|noun|The time after sunset, before it is dark.
+gossamer|noun|A very fine web, or anything as light.
+grace|noun|Ease of movement, or kindness not earned.
+gratitude|noun|Being thankful, and wanting to show it.
+gregarious|adjective|Fond of company.
+grit|noun|Courage together with staying power.
+halcyon|adjective|Of a time that was happy and peaceful.
+harbinger|noun|A sign of what is coming.
+hearten|verb|To make someone more hopeful.
+hiraeth|noun|Longing for a home one cannot go back to; from Welsh.
+humility|noun|Not thinking oneself above others.
+hygge|noun|Cosy contentment in simple things; from Danish.
+idyll|noun|A happy and peaceful scene or time.
+imbue|verb|To fill with a feeling or quality.
+incandescent|adjective|Glowing with heat, or with feeling.
+ineffable|adjective|Too great to be put into words.
+ingenuity|noun|Being clever and inventive.
+insouciant|adjective|Cheerfully unconcerned.
+intrepid|adjective|Fearless and adventurous.
+introspection|noun|Looking at one's own thoughts and feelings.
+intuition|noun|Knowing something without working it out.
+invigorate|verb|To give strength and energy.
+iridescent|adjective|Showing colours that change with the angle.
+jocund|adjective|Cheerful and light-hearted.
+jubilant|adjective|Triumphantly happy.
+judicious|adjective|Showing good sense.
+keen|adjective|Eager; also sharp.
+kindle|verb|To light a fire, or a feeling.
+kindred|adjective|Similar in kind; related.
+lambent|adjective|Glowing or flickering softly.
+languor|noun|A pleasant tiredness.
+lassitude|noun|Lack of energy in body or mind.
+latent|adjective|There, but not showing yet.
+levity|noun|Treating things with humour.
+liminal|adjective|On the threshold between two states.
+lissom|adjective|Slim, supple and graceful.
+lithe|adjective|Bending and moving with ease.
+lucid|adjective|Clear, of thought or expression.
+luminous|adjective|Giving light, or full of it.
+magnanimous|adjective|Generous and forgiving, above all to a rival.
+mellifluous|adjective|Flowing sweetly, like honey.
+mettle|noun|The spirit to face a hard thing.
+mindful|adjective|Aware of what is happening here and now.
+mirth|noun|Amusement, with laughter.
+mollify|verb|To calm someone's anger.
+muse|verb|To be lost in thought.
+nascent|adjective|Just coming into being.
+nostalgia|noun|A bittersweet longing for the past.
+nurture|verb|To care for something while it grows.
+oasis|noun|A place of calm in the middle of trouble.
+opulent|adjective|Rich and lavish.
+palliate|verb|To ease without curing.
+panacea|noun|A cure for everything.
+patience|noun|Waiting without annoyance.
+pensive|adjective|Deep in thought, a little sad.
+perennial|adjective|Coming back year after year.
+perspicacious|adjective|Seeing through things quickly.
+petrichor|noun|The smell of rain on dry ground.
+placid|adjective|Calm, with little movement.
+plucky|adjective|Brave when the odds are poor.
+poignant|adjective|Touching, with a little sadness.
+poise|noun|Composure and balance.
+pristine|adjective|Clean and fresh, as if new.
+propitious|adjective|Giving a good chance of success.
+prudent|adjective|Thinking of what comes after.
+quiescent|adjective|At rest for the time being.
+quietude|noun|Stillness and calm.
+quixotic|adjective|Full of noble but impractical ideas.
+radiant|adjective|Shining with light, health or joy.
+rapport|noun|Easy understanding between people.
+reconcile|verb|To become friends, or make two things fit, again.
+rekindle|verb|To bring a feeling back to life.
+resilience|noun|The ability to recover from hard times.
+resolute|adjective|Firm in what one has decided.
+respite|noun|A short rest from something hard.
+reverie|noun|A pleasant daydream.
+rhapsodic|adjective|Full of delight, and saying so.
+sagacious|adjective|Wise and far-sighted.
+salubrious|adjective|Good for the health.
+sanguine|adjective|Hopeful, even in trouble.
+saudade|noun|A tender longing for what is absent; from Portuguese.
+savour|verb|To enjoy slowly and fully.
+serendipity|noun|Finding something good by lucky chance.
+serene|adjective|Calm, clear and untroubled.
+solace|noun|Comfort in a time of sadness.
+solicitude|noun|Care for how someone else is.
+solitude|noun|Being alone, often gladly.
+sonder|noun|Realising that every stranger's life is as full as one's own; a coined word.
+sonorous|adjective|Deep and rich in sound.
+steadfast|adjective|Loyal and not to be moved.
+stoic|adjective|Bearing pain or trouble without complaint.
+sublime|adjective|So beautiful or great that it inspires awe.
+susurrus|noun|A whispering or rustling sound.
+sylvan|adjective|Of the woods.
+tacit|adjective|Understood without being said.
+temperance|noun|Moderation in all things.
+tenacity|noun|Holding on and not giving up.
+tranquil|adjective|Free from disturbance.
+transient|adjective|Passing after a short time.
+ubiquitous|adjective|Found everywhere.
+umbra|noun|The darkest part of a shadow.
+unfurl|verb|To open out from being rolled up.
+vernal|adjective|Of the spring.
+verve|noun|Energy and enthusiasm.
+vicarious|adjective|Felt through what happens to someone else.
+vivacious|adjective|Attractively lively.
+wanderlust|noun|A strong wish to travel.
+whimsical|adjective|Playfully odd.
+winsome|adjective|Charming in an innocent way.
+wistful|adjective|Longing, with a gentle regret.
+wonder|noun|Surprise mixed with admiration.
+zeal|noun|Great energy for a cause.
+zenith|noun|The highest point.
+zephyr|noun|A soft, gentle breeze.

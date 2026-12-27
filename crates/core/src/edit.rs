@@ -1,4 +1,4 @@
-//! A single-line text field without the drawing. Positions count characters, not bytes.
+//! A text field without the drawing: one line, or a page of them. Positions count characters, not bytes.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextBox {
@@ -16,6 +16,9 @@ pub enum Move {
     WordRight,
     Start,
     End,
+    /// Of the paragraph.
+    LineStart,
+    LineEnd,
 }
 
 impl TextBox {
@@ -49,6 +52,16 @@ impl TextBox {
         self.caret = a + with.chars().count();
         self.anchor = self.caret;
     }
+    /// Into a page: line breaks stay.
+    pub fn write(&mut self, s: &str) {
+        let clean = s.replace("\r\n", "\n").replace('\r', "\n");
+        let (a, b) = self.selection();
+        // More than anyone writes in a day; it is laid out again with every letter.
+        const MOST: usize = 50_000;
+        let room = MOST.saturating_sub(self.len() - (b - a));
+        let clean: String = clean.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).take(room).collect();
+        self.replace(a, b, &clean);
+    }
     pub fn insert(&mut self, s: &str) {
         // One line only: pasted line breaks become spaces.
         let clean: String = s.trim_end_matches(['\r', '\n']).replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
@@ -65,6 +78,8 @@ impl TextBox {
             Move::Left => i.saturating_sub(1),
             Move::Right => (i + 1).min(c.len()),
             Move::Start => 0,
+            Move::LineStart => c[..i].iter().rposition(|x| *x == '\n').map_or(0, |n| n + 1),
+            Move::LineEnd => c[i..].iter().position(|x| *x == '\n').map_or(c.len(), |n| i + n),
             Move::End => c.len(),
             Move::WordLeft => {
                 while i > 0 && c[i - 1].is_whitespace() {
@@ -132,6 +147,21 @@ mod tests {
         t.go(Move::Start, false);
         t.delete(Move::Right);
         assert_eq!((t.text.as_str(), t.caret), ("ół", 0));
+    }
+    #[test]
+    fn pages() {
+        let mut t = TextBox::default();
+        t.write("one\r\ntwo\n");
+        t.write("three\u{7}");
+        assert_eq!(t.text, "one\ntwo\nthree");
+        t.go(Move::LineStart, false);
+        assert_eq!(t.caret, 8);
+        t.go(Move::Left, false);
+        t.go(Move::LineStart, true);
+        assert_eq!(t.selected(), "two");
+        t.go(Move::Start, false);
+        t.go(Move::LineEnd, false);
+        assert_eq!(t.caret, 3);
     }
     #[test]
     fn selections() {

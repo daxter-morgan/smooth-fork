@@ -12,3 +12,5 @@ smooth-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+# Pages with cameras, in the engine that comes with Windows.
+webview2-com = "0.39.1"

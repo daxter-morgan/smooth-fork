@@ -1,6 +1,7 @@
 //! What must not lie around readable: the list of what was copied with its codes and pictures, and the
 //! private addresses of calendars. `platform/vault.rs` does the encryption; this knows which files there are,
 //! locks what older versions left open, and hands out a readable copy when another program needs a file.
+use serde::{de::DeserializeOwned, Serialize};
 use smooth_core::config::Config;
 use smooth_core::stash::Stash;
 use smooth_core::store;
@@ -35,7 +36,7 @@ impl Keep {
     /// The list, and whether some of it is still in the open and should be saved again.
     pub fn stash(&self) -> (Stash, bool) {
         let (new, old) = (self.file("stash.dat"), self.file("stash.json"));
-        let mut s: Stash = self.locked_stash(&new).unwrap_or_default();
+        let mut s: Stash = self.locked(&new).unwrap_or_default();
         if !old.exists() {
             return (s, false);
         }
@@ -51,7 +52,7 @@ impl Keep {
         }
         (s, true)
     }
-    fn locked_stash(&self, path: &Path) -> Option<Stash> {
+    fn locked<T: DeserializeOwned>(&self, path: &Path) -> Option<T> {
         for wait in [0, 50, 150, 400, 900] {
             std::thread::sleep(Duration::from_millis(wait));
             match vault::read(path) {
@@ -63,7 +64,8 @@ impl Keep {
                 Err(_) => {}
             }
         }
-        log::error("the list of what was copied cannot be opened; it is kept as stash.bad");
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        log::error(format!("{name}.dat cannot be opened; it is kept as {name}.bad"));
         // The next save would replace it.
         let _ = std::fs::rename(path, path.with_extension("bad"));
         None
@@ -79,18 +81,29 @@ impl Keep {
         Ok(())
     }
 
+    // What comes round, and how one is: nobody else's business either.
+
+    pub fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        self.locked(&self.file(name)).unwrap_or_default()
+    }
+    pub fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        vault::write(&self.file(name), &serde_json::to_vec(value)?)
+    }
+
     // Settings.
 
     /// The settings, and whether an address in them is still in the open.
     pub fn config(&self) -> (Config, bool) {
         let mut c = Config::load(&self.file("config.toml"));
-        let open = c.feeds.calendars.iter().any(|u| !vault::is_locked_text(u));
-        c.feeds.calendars.iter_mut().for_each(|u| *u = vault::unlock_text(u));
+        let open = private(&mut c).any(|u| !vault::is_locked_text(u));
+        private(&mut c).for_each(|u| *u = vault::unlock_text(u));
+        // What was locked could not be looked at before.
+        c.repair();
         (c, open)
     }
     pub fn save_config(&self, c: &Config) -> Result<()> {
         let mut c = c.clone();
-        for u in &mut c.feeds.calendars {
+        for u in private(&mut c) {
             *u = vault::lock_text(u).map_err(Error::other)?;
         }
         c.save(&self.file("config.toml"))
@@ -169,6 +182,10 @@ impl Keep {
     }
 }
 
+/// Addresses that open something by themselves. The one of Ring is the same for everybody.
+fn private(c: &mut Config) -> impl Iterator<Item = &mut String> {
+    c.feeds.calendars.iter_mut().chain(c.services.cameras.iter_mut().map(|c| &mut c.url).filter(|u| *u != smooth_core::services::RING))
+}
 /// The files in a folder and in the folders right below it.
 fn files(dir: &Path) -> Vec<PathBuf> {
     let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
@@ -206,6 +223,7 @@ pub fn end() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::due::{self, Due, Every, Unit};
     use smooth_core::stash::StashKind;
 
     struct Temp(Keep);
@@ -231,6 +249,16 @@ mod tests {
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
     }
 
+    #[test]
+    fn appointments_are_locked() {
+        let t = Temp::new("dues");
+        let list = vec![due::parse("Doctor in 3 weeks", smooth_core::date::Date::new(2026, 12, 24), Every::new(1, Unit::Month)).unwrap()];
+        t.0.save("dues.dat", &list).unwrap();
+        let raw = std::fs::read(t.0.file("dues.dat")).unwrap();
+        assert!(!raw.windows(6).any(|w| w == b"Doctor"));
+        assert_eq!(t.0.load::<Vec<Due>>("dues.dat"), list);
+        assert!(t.0.load::<Vec<Due>>("none.dat").is_empty());
+    }
     #[test]
     fn an_open_list_is_locked_and_then_gone() {
         let t = Temp::new("list");

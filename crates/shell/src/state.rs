@@ -1,17 +1,21 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::calm::Sound;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Island, Metric};
 use smooth_core::date::Date;
+use smooth_core::due::{Due, Every, Unit};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::journal::Entry;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
+use smooth_core::wellness::Wellness;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
@@ -36,6 +40,10 @@ pub enum What {
     Switcher,
     Quick(Quick),
     Widget(Island),
+    /// The panel of the system island, at one of its parts.
+    System(Metric),
+    /// The panel of the audio and video island, at one of its parts.
+    Av(Av),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -45,6 +53,131 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Av {
+    Output,
+    Input,
+    Camera,
+    Screens,
+}
+impl Av {
+    pub const ALL: [Av; 4] = [Av::Output, Av::Input, Av::Camera, Av::Screens];
+}
+
+/// What to do with a check of the wellness island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Do {
+    Done,
+    Flip,
+    /// Less often, or more often.
+    Step(bool),
+    Delete,
+}
+/// What to do with the journal. Numbers are those of voice notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diary {
+    Day(Date),
+    /// Begin or end a voice note.
+    Record,
+    Play(usize),
+    /// Try again to turn it into text.
+    Write(usize),
+    Delete(usize),
+    Folder,
+}
+/// What to do on the meditation island.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Calming {
+    Play(Sound),
+    /// Stop, or play the last one again.
+    Toggle,
+    Minutes(i64),
+    Folder,
+}
+/// And on the language island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lesson {
+    Learn(&'static str),
+    Step(i64),
+    /// Read it aloud, slowly or not.
+    Say(bool),
+}
+#[derive(Default)]
+pub struct Calm {
+    pub on: Option<Sound>,
+    pub until: Option<Instant>,
+    /// Those in the folder.
+    pub files: Vec<String>,
+    pub failed: bool,
+}
+#[derive(Default)]
+pub struct Tongue {
+    /// Languages Windows has a voice for.
+    pub voices: Vec<String>,
+    /// How many sentences the user has gone on by hand.
+    pub step: i64,
+    /// The turn it was a minute ago.
+    pub last: Option<i64>,
+}
+/// How to move among the bookmarks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marking {
+    Into(usize),
+    Back,
+}
+#[derive(Default)]
+pub struct Marks {
+    pub all: Vec<smooth_core::bookmarks::Source>,
+    /// The browser, then the folders in it. Empty is the list of browsers.
+    pub path: Vec<usize>,
+    /// They have been looked for.
+    pub ready: bool,
+}
+/// What to do with a service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Serve {
+    /// Connect with Twitch, or leave it.
+    Join,
+    Leave,
+    /// Switch the VPN on or off.
+    Vpn,
+    VpnWindow,
+    /// Show this camera, or close it.
+    Camera(usize),
+}
+/// How far one has come with an account.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Door {
+    #[default]
+    Out,
+    Knocking,
+    /// The code to be confirmed, and where.
+    Code(String, String),
+    /// By this name.
+    In(String),
+    /// Why not.
+    Shut(String),
+}
+#[derive(Default)]
+pub struct Twitch {
+    pub door: Door,
+    pub live: Vec<smooth_core::services::Stream>,
+    /// There was no answer the last time.
+    pub silent: bool,
+}
+/// What to do with something that comes round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DueDo {
+    Done,
+    Flip,
+    Delete,
+    /// Show how it is set up, or hide that.
+    Open,
+    Repeat(Option<Every>),
+    Shift(i64),
+    Ahead(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,11 +216,12 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    Services,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Services, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,11 +249,57 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// A new check of the wellness island.
+    Check,
+    /// Something new that comes round.
+    Due,
+    /// The page of the journal, and what was said in one of its voice notes.
+    Journal,
+    Voice(usize),
+    /// Where the journal is kept.
+    Folder,
+    /// The search in the bookmarks.
+    Marks,
+    /// The id of a program at Twitch.
+    TwitchId,
+    /// A channel on YouTube.
+    Channel,
+    CameraPage,
+}
+impl Field {
+    /// Has room for more than one line.
+    pub fn page(self) -> bool {
+        matches!(self, Field::Journal | Field::Voice(_))
+    }
+}
+
+/// The day of the journal that is open.
+#[derive(Default)]
+pub struct Journal {
+    pub day: Date,
+    pub entry: Entry,
+    /// Its file as it was read or written last.
+    pub seen: Option<String>,
+    pub unsaved: bool,
+    /// It cannot be read, so it is not to be written either.
+    pub shut: bool,
+    pub error: Option<String>,
+    /// Since when, and how loud it is.
+    pub recording: Option<(Instant, f32)>,
+    /// Recordings that are being written down.
+    pub busy: Vec<String>,
+    /// Those nothing came of, and why.
+    pub silent: Vec<(String, String)>,
+    pub playing: Option<(String, Instant)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
+    /// How loud the microphone is.
+    Input,
+    /// Of the calming sounds.
+    Calm,
     Brightness(isize),
     App(String),
     Seek,
@@ -202,6 +382,24 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    Input(String),
+    MuteInputs(bool),
+    Format(os::audio::Format),
+    Block(os::privacy::Sense, bool),
+    Layout(os::display::Layout),
+    Rate(String, u32),
+    KeepRate(bool),
+    Check(usize, Do),
+    /// Whether the user stands now.
+    Stand(bool),
+    Due(usize, DueDo),
+    Journal(Diary),
+    Calm(Calming),
+    Lesson(Lesson),
+    Serve(Serve),
+    Marks(Marking),
+    /// How often the next new one is to come.
+    DueNew(Every),
     Mute,
     MuteApp(String, bool),
     Mode(os::power::Mode),
@@ -286,6 +484,22 @@ impl Act {
             Act::Connect(..) => "Connect",
             Act::Disconnect => "Disconnect",
             Act::Output(..) => "Output",
+            Act::Input(..) => "Input",
+            Act::MuteInputs(..) => "MuteInputs",
+            Act::Format(..) => "Format",
+            Act::Block(..) => "Block",
+            Act::Layout(..) => "Layout",
+            Act::Rate(..) => "Rate",
+            Act::KeepRate(..) => "KeepRate",
+            Act::Check(..) => "Check",
+            Act::Stand(..) => "Stand",
+            Act::Due(..) => "Due",
+            Act::DueNew(..) => "DueNew",
+            Act::Journal(..) => "Journal",
+            Act::Calm(..) => "Calm",
+            Act::Lesson(..) => "Lesson",
+            Act::Serve(..) => "Serve",
+            Act::Marks(..) => "Marks",
             Act::Mute => "Mute",
             Act::MuteApp(..) => "MuteApp",
             Act::Mode(..) => "Mode",
@@ -358,6 +572,7 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+    Island(Island),
 }
 
 /// What is known about new versions.
@@ -458,6 +673,8 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
+    pub camera: bool,
+    pub display: os::display::Display,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
@@ -478,6 +695,27 @@ pub struct State {
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
+    pub dues: Vec<Due>,
+    pub due_new: Every,
+    /// Which of them shows how it is set up.
+    pub due_open: Option<usize>,
+    pub well: Wellness,
+    pub journal: Journal,
+    pub calm: Calm,
+    pub tongue: Tongue,
+    pub marks: Marks,
+    pub twitch: Twitch,
+    pub tube: smooth_core::services::Tube,
+    pub tube_silent: bool,
+    /// What came after this moment is marked as new, until the panel is opened again.
+    pub tube_new: i64,
+    /// How the VPN is, and by way of where.
+    pub vpn: (smooth_core::services::Vpn, String),
+    /// What it was asked to become.
+    pub vpn_busy: Option<bool>,
+    pub vpn_error: String,
+    /// The camera that is shown.
+    pub camera_on: Option<usize>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
     pub screen: ScreenTime,
@@ -545,6 +783,8 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
+            camera: false,
+            display: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
@@ -560,6 +800,22 @@ impl State {
             towns: vec![],
             events: vec![],
             own: vec![],
+            dues: vec![],
+            due_new: Every::new(1, Unit::Month),
+            due_open: None,
+            well: Wellness::default(),
+            journal: Journal::default(),
+            calm: Calm::default(),
+            tongue: Tongue::default(),
+            marks: Marks::default(),
+            twitch: Twitch::default(),
+            tube: Default::default(),
+            tube_silent: false,
+            tube_new: 0,
+            vpn: Default::default(),
+            vpn_busy: None,
+            vpn_error: String::new(),
+            camera_on: None,
             todos: vec![],
             stash: Default::default(),
             screen: Default::default(),
@@ -601,6 +857,15 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    /// The sentence of the moment, if a language was chosen.
+    pub fn phrase(&self) -> Option<smooth_core::tongue::Phrase> {
+        use smooth_core::tongue::{phrase, turn};
+        let l = &self.cfg.language;
+        phrase(&l.learn, turn(self.now, l.every) + self.tongue.step)
+    }
+    pub fn channel_name(&self, id: &str) -> &str {
+        self.cfg.services.youtube.iter().find(|c| c.id == id).map_or("YouTube", |c| c.name.as_str())
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -709,6 +974,10 @@ impl State {
             .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
             .collect();
         v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
+        v.extend(self.dues.iter().filter(|d| d.on_day(day)).map(|d| {
+            let (from, to) = d.times(day);
+            (from, to, d.title.clone(), d.repeat.map_or(String::new(), |r| r.words()), None)
+        }));
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
@@ -720,6 +989,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_comes_round_is_in_the_calendar() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let d = Date::new(2026, 12, 24);
+        st.dues = vec![smooth_core::due::parse("Oil change in 3 months", d, st.due_new).unwrap()];
+        for months in [3, 6, 9] {
+            let v = st.agenda(d.add_months(months));
+            assert_eq!((v.len(), v[0].2.as_str(), v[0].3.as_str()), (1, "Oil change", "every 3 months"));
+        }
+        assert!(st.agenda(d.add_months(4)).is_empty());
+        st.dues[0].flip(d);
+        assert!(st.agenda(d.add_months(3)).is_empty(), "switched off");
+    }
     #[test]
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });

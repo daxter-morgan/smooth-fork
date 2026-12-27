@@ -67,6 +67,14 @@ pub mod g {
     pub const TEXT: char = '\u{E8D2}';
     pub const MORE: char = '\u{E712}';
     pub const LEAF: char = '\u{EC0A}';
+    pub const JOURNAL: char = '\u{E82D}';
+    pub const LANGUAGE: char = '\u{F2B7}';
+    pub const HEART: char = '\u{EB51}';
+    pub const DROP: char = '\u{EB42}';
+    pub const STAR: char = '\u{E734}';
+    pub const LIVE: char = '\u{E93E}';
+    pub const VIDEO: char = '\u{E714}';
+    pub const MINUS: char = '\u{E738}';
     pub const SPEED: char = '\u{EC4A}';
     pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
@@ -183,6 +191,10 @@ pub struct Ui<'a, 'p> {
 pub struct Ctx {
     /// How many app buttons fit in the bar.
     pub apps: usize,
+    /// How many parts of the system island fit.
+    pub metrics: usize,
+    /// The bar is full: islands leave out what their icons say too.
+    pub tight: bool,
     pub monitor: isize,
     pub w: f32,
     pub h: f32,
@@ -342,6 +354,33 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.unclip();
         if on {
             self.out.caret = Some(rect(a.x + caret - shift, a.cy() - size * 0.7, 1.6, size * 1.4));
+        }
+    }
+    /// A field of many lines. It is as high as its text, so whoever calls has measured that.
+    pub fn page(&mut self, r: Rect, f: Field, placeholder: &str, pad: (f32, f32), size: f32) {
+        let on = self.st.field == Some(f);
+        self.p.fill(r, 14.0, if on { self.c.raised } else { self.c.well });
+        let s = self.spot(r, placeholder, 14.0, Act::Field(f));
+        (s.role, s.glow) = (Role::Field, None);
+        let a = r.inset(pad.0, pad.1);
+        self.out.edits.push((f, a, size));
+        let empty = Default::default();
+        let t = self.st.drafts.get(&f).unwrap_or(&empty);
+        if t.text.is_empty() {
+            self.para(placeholder, a, size, self.c.faint);
+        }
+        let sh = self.p.shared();
+        let (from, to) = t.selection();
+        if on && from != to {
+            for m in sh.marked_in(&t.text, size, 400, a.w, from, to) {
+                self.p.fill(m.offset(a.x, a.y), 3.0, self.c.accent.alpha(0.35));
+            }
+        }
+        // Room below, or the last line could be cut for a fraction of a pixel.
+        self.p.text(&t.text, rect(a.x, a.y, a.w, a.h + size), TextStyle { size, weight: 400, align: Align::Left, color: self.c.text, wrap: true });
+        if on {
+            let (x, y, h) = sh.caret_in(&t.text, size, 400, a.w, t.caret);
+            self.out.caret = Some(rect(a.x + x, a.y + y, 1.6, h));
         }
     }
     /// Draw an app or file picture, or its first letter until it arrives.

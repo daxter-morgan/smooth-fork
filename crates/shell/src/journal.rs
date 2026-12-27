@@ -1,0 +1,313 @@
+//! The journal: opening a day, saving it while it is written, and voice notes. The files belong to the user
+//! and stay when Smooth goes.
+use crate::app::{App, Tick};
+use crate::jobs::Msg;
+use crate::state::*;
+use crate::views::topic;
+use smooth_core::date::Date;
+use smooth_core::edit::TextBox;
+use smooth_core::i18n::tr;
+use smooth_core::journal::{self, Entry, Voice};
+use smooth_platform::{files, log, util, voice};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// What is being recorded. It goes to the day it began on, whatever is on the screen by then.
+pub struct Tape {
+    stop: Arc<AtomicBool>,
+    dir: PathBuf,
+    file: String,
+}
+/// What came of a voice note.
+pub struct Said {
+    pub dir: PathBuf,
+    pub file: String,
+    pub text: Result<String, String>,
+}
+
+/// Not under Documents: that is often in OneDrive, and nobody was asked.
+pub fn usual() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").filter(|_| std::env::var_os("SMOOTH_HOME").is_none());
+    home.map_or_else(|| util::data_dir().join("journal"), |h| PathBuf::from(h).join("Smooth Journal"))
+}
+pub fn folder(st: &State) -> PathBuf {
+    match st.cfg.journal.folder.as_str() {
+        "" => usual(),
+        f => f.into(),
+    }
+}
+/// When a day begins here, in seconds of UTC.
+pub fn midnight(d: Date) -> i64 {
+    let l = d.at(0);
+    l - (util::to_local(l) - l)
+}
+
+impl App {
+    /// Show a day. What was written on the one before is saved first, or nothing happens.
+    pub fn open_journal(&mut self, day: Date) {
+        if !self.save_journal() {
+            return;
+        }
+        let busy = self.tape.as_ref().map(|t| t.file.clone());
+        let j = &mut self.st.journal;
+        (j.day, j.error, j.shut) = (day, None, false);
+        match journal::load(&folder(&self.st), day, busy.as_deref()) {
+            Ok((e, seen)) => (self.st.journal.entry, self.st.journal.seen) = (e, seen),
+            Err(e) => {
+                log::error(format!("a day of the journal cannot be read: {:?}", e.kind()));
+                let j = &mut self.st.journal;
+                (j.entry, j.seen, j.shut) = (Entry::default(), None, true);
+                j.error = Some(tr("This day cannot be opened. Its file is left as it is.").into());
+            }
+        }
+        self.undo.clear();
+        self.journal_drafts();
+        self.dirty |= topic::JOURNAL | topic::EDIT;
+    }
+    /// Put the entry into the text fields.
+    fn journal_drafts(&mut self) {
+        let st = &mut self.st;
+        st.drafts.retain(|f, _| !matches!(f, Field::Voice(_)));
+        st.drafts.insert(Field::Journal, TextBox::new(&st.journal.entry.text));
+        for (i, v) in st.journal.entry.voices.iter().enumerate() {
+            st.drafts.insert(Field::Voice(i), TextBox::new(&v.text));
+        }
+    }
+    pub fn journal_edited(&mut self, f: Field) {
+        let t = self.st.draft(f).to_string();
+        let e = &mut self.st.journal.entry;
+        match f {
+            Field::Voice(i) => match e.voices.get_mut(i) {
+                Some(v) => v.text = t,
+                None => return,
+            },
+            _ => e.text = t,
+        }
+        self.journal_changed();
+    }
+    fn journal_changed(&mut self) {
+        self.st.journal.unsaved = true;
+        self.after(Tick::Save, 800);
+        self.dirty |= topic::JOURNAL;
+    }
+    /// `false` if something is still only in memory.
+    pub fn save_journal(&mut self) -> bool {
+        let dir = folder(&self.st);
+        let now = util::local_now();
+        let j = &mut self.st.journal;
+        if !j.unsaved {
+            return true;
+        }
+        self.dirty |= topic::JOURNAL;
+        match journal::save(&dir, j.day, &j.entry, j.seen.as_deref(), now) {
+            Ok(seen) => {
+                (j.seen, j.unsaved, j.error) = (seen, false, None);
+                true
+            }
+            Err(e) => {
+                log::error(format!("the journal cannot be saved: {:?}", e.kind()));
+                j.error = Some(tr("Not saved: the folder cannot be written to").into());
+                false
+            }
+        }
+    }
+
+    pub fn journal(&mut self, what: Diary) {
+        let day = self.st.journal.day;
+        match what {
+            Diary::Day(d) => {
+                if d <= self.st.today() {
+                    self.open_journal(d);
+                    self.set_field((!self.st.journal.shut).then_some(Field::Journal));
+                }
+            }
+            Diary::Record => match self.tape.is_some() {
+                true => self.stop_tape(),
+                false => self.start_tape(),
+            },
+            Diary::Folder => {
+                let dir = folder(&self.st);
+                let _ = std::fs::create_dir_all(&dir);
+                util::open(&dir.to_string_lossy());
+            }
+            Diary::Play(i) => {
+                let Some(file) = self.st.journal.entry.voices.get(i).map(|v| v.file.clone()) else { return };
+                let on = self.st.journal.playing.take().is_some_and(|p| p.0 == file);
+                voice::play(None);
+                let path = folder(&self.st).join(&file);
+                if !on && voice::play(Some(&path)) {
+                    let long = Duration::from_secs(voice::length(&path) as u64 + 1);
+                    self.st.journal.playing = Some((file, Instant::now() + long));
+                    self.later(Tick::Voice, long.as_millis() as u64 + 50);
+                }
+                self.dirty |= topic::JOURNAL;
+            }
+            Diary::Write(i) => {
+                if let Some(v) = self.st.journal.entry.voices.get(i) {
+                    self.write_down(folder(&self.st), v.file.clone());
+                }
+            }
+            Diary::Delete(i) => {
+                let Some(file) = self.st.journal.entry.voices.get(i).map(|v| v.file.clone()) else { return };
+                if self.st.journal.busy.contains(&file) {
+                    return;
+                }
+                // Windows cannot move what is playing.
+                voice::play(None);
+                self.st.journal.playing = None;
+                let path = folder(&self.st).join(&file);
+                if path.exists() && !files::recycle(&path) {
+                    self.st.journal.error = Some(tr("The recording cannot be deleted").into());
+                } else {
+                    self.set_field(None);
+                    self.st.journal.entry.voices.remove(i);
+                    self.undo.clear();
+                    self.journal_drafts();
+                    self.journal_changed();
+                }
+                self.dirty |= topic::JOURNAL | topic::EDIT;
+            }
+        }
+        debug_assert!(matches!(what, Diary::Day(_)) || day == self.st.journal.day);
+    }
+    /// The recording that was played is over.
+    pub fn played(&mut self) {
+        if self.st.journal.playing.as_ref().is_some_and(|p| p.1 <= Instant::now()) {
+            self.st.journal.playing = None;
+            self.dirty |= topic::JOURNAL;
+        }
+    }
+
+    fn start_tape(&mut self) {
+        // It would be on the recording.
+        voice::play(None);
+        self.st.journal.playing = None;
+        let dir = folder(&self.st);
+        let file = journal::recording(util::local_now());
+        let stop = Arc::new(AtomicBool::new(false));
+        self.tape = Some(Tape { stop: stop.clone(), dir: dir.clone(), file: file.clone() });
+        self.st.journal.recording = Some((Instant::now(), 0.0));
+        self.st.journal.error = None;
+        let (level, done) = (self.link.post(Msg::Loudness), self.link.post(Msg::Recorded));
+        util::thread("voice note", move || {
+            let end = std::fs::create_dir_all(&dir).and_then(|_| voice::record(&dir.join(&file), &stop, |v| level(v)));
+            done(end.map_err(|e| e.to_string()));
+        });
+        self.dirty |= topic::JOURNAL;
+    }
+    pub fn stop_tape(&mut self) {
+        if let Some(t) = &self.tape {
+            t.stop.store(true, Relaxed);
+        }
+    }
+    pub fn loudness(&mut self, v: f32) {
+        if let Some(r) = &mut self.st.journal.recording {
+            r.1 = v;
+            self.dirty |= topic::JOURNAL;
+        }
+    }
+    pub fn recorded(&mut self, end: Result<(), String>) {
+        self.st.journal.recording = None;
+        self.dirty |= topic::JOURNAL;
+        let Some(t) = self.tape.take() else { return };
+        let path = t.dir.join(&t.file);
+        if let Err(e) = end {
+            log::error(format!("a voice note was not recorded: {e}"));
+            // Only an empty one of our own is thrown away.
+            if path.exists() && voice::length(&path) == 0 {
+                let _ = std::fs::remove_file(&path);
+            }
+            if !path.exists() {
+                self.st.journal.error = Some(tr("The microphone cannot be used. Is it blocked or unplugged?").into());
+                return;
+            }
+        }
+        self.voice(&t.dir, &t.file, |_| {});
+        if self.st.cfg.journal.transcribe {
+            self.write_down(t.dir, t.file);
+        }
+    }
+    fn write_down(&mut self, dir: PathBuf, file: String) {
+        let j = &mut self.st.journal;
+        if j.busy.contains(&file) {
+            return;
+        }
+        j.silent.retain(|f| f.0 != file);
+        j.busy.push(file.clone());
+        self.dirty |= topic::JOURNAL;
+        let post = self.link.post(Msg::Said);
+        util::thread("transcription", move || {
+            let text = if voice::can_transcribe() {
+                voice::transcribe(&dir.join(&file)).map_err(|e| {
+                    log::error(format!("a voice note was not written down: {e}"));
+                    tr("Windows could not write this down").to_string()
+                })
+            } else {
+                Err(tr("Windows has no speech recognition for your language").into())
+            };
+            post(Said { dir, file, text });
+        });
+    }
+    pub fn said(&mut self, s: Said) {
+        self.st.journal.busy.retain(|f| *f != s.file);
+        self.dirty |= topic::JOURNAL;
+        match s.text {
+            Ok(t) if !t.trim().is_empty() => self.voice(&s.dir, &s.file, |v| {
+                // Someone may have begun to write it down by hand.
+                v.text = if v.text.trim().is_empty() { t } else { format!("{}\n{t}", v.text.trim_end()) };
+            }),
+            Ok(_) => self.st.journal.silent.push((s.file, tr("No words were recognised").into())),
+            Err(e) => self.st.journal.silent.push((s.file, e)),
+        }
+    }
+    /// Change a voice note where it belongs: in the day on the screen, or in the file of another.
+    fn voice(&mut self, dir: &Path, file: &str, change: impl FnOnce(&mut Voice)) {
+        fn find<'a>(e: &'a mut Entry, file: &str) -> &'a mut Voice {
+            let i = e.voices.iter().position(|v| v.file == file).unwrap_or_else(|| {
+                e.voices.push(Voice { file: file.into(), text: String::new() });
+                e.voices.len() - 1
+            });
+            &mut e.voices[i]
+        }
+        let Some((day, _)) = journal::recorded(file) else { return };
+        if day == self.st.journal.day && dir == folder(&self.st) && !self.st.journal.shut {
+            let n = self.st.journal.entry.voices.len();
+            let v = find(&mut self.st.journal.entry, file);
+            change(v);
+            let text = v.text.clone();
+            let i = self.st.journal.entry.voices.iter().position(|v| v.file == file).unwrap_or(n);
+            self.st.drafts.insert(Field::Voice(i), TextBox::new(&text));
+            self.undo.retain(|u| u.0 != Field::Voice(i));
+            self.dirty |= topic::EDIT;
+            return self.journal_changed();
+        }
+        let done = journal::load(dir, day, None).and_then(|(mut e, seen)| {
+            change(find(&mut e, file));
+            journal::save(dir, day, &e, seen.as_deref(), util::local_now())
+        });
+        log::check("adding a voice note to its day", done);
+    }
+
+    /// Remember a page before it changes, so that Ctrl+Z can bring it back.
+    pub fn remember(&mut self, f: Field, big: bool) {
+        let t = self.st.drafts.get(&f).cloned().unwrap_or_default();
+        // What is typed in one go is taken back in one go.
+        if big || self.undo_at.elapsed() > Duration::from_millis(1200) || self.undo.last().is_none_or(|u| u.0 != f) {
+            if self.undo.last().is_none_or(|u| u.0 != f || u.1.text != t.text) {
+                self.undo.push((f, t));
+            }
+            if self.undo.len() > 100 {
+                self.undo.remove(0);
+            }
+        }
+        self.undo_at = Instant::now();
+    }
+    pub fn take_back(&mut self, f: Field) {
+        if let Some(i) = self.undo.iter().rposition(|u| u.0 == f) {
+            let t = self.undo.remove(i).1;
+            self.st.drafts.insert(f, t);
+        }
+    }
+}

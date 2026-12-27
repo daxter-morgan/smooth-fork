@@ -730,6 +730,13 @@ impl Page {
             None => Ok(()),
         }
     }
+    /// Scroll to where the user writes.
+    pub fn follow(&mut self, cx: &Cx, w: &What) -> Result<()> {
+        match self.body.as_mut().and_then(|b| Some((b.out.caret?, b))) {
+            Some((r, b)) => b.show(cx, w, r),
+            None => Ok(()),
+        }
+    }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));

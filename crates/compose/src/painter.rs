@@ -138,10 +138,39 @@ impl Shared {
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
+        self.char_in(text, size, weight, None, x, 1.0)
+    }
+    /// Where the caret goes in a wrapped text: its place and height.
+    pub fn caret_in(&self, text: &str, size: f32, weight: u16, w: f32, at: usize) -> (f32, f32, f32) {
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        let u16s: usize = text.chars().take(at).map(|c| c.len_utf16()).sum();
+        if let Ok(l) = self.layout(text, size, weight, Some(w)) {
+            let _ = unsafe { l.HitTestTextPosition(u16s as u32, false, &mut x, &mut y, &mut m) };
+        }
+        (x, y, if m.height > 0.0 { m.height } else { size * 1.33 })
+    }
+    /// The areas a selection from `a` to `b` covers, one for every line.
+    pub fn marked_in(&self, text: &str, size: f32, weight: u16, w: f32, a: usize, b: usize) -> Vec<Rect> {
+        let units = |n: usize| text.chars().take(n).map(|c| c.len_utf16()).sum::<usize>() as u32;
+        let (from, to) = (units(a), units(b));
+        let Ok(l) = self.layout(text, size, weight, Some(w)) else { return vec![] };
+        unsafe {
+            let mut n = 0;
+            // The first call only counts.
+            let _ = l.HitTestTextRange(from, to - from, 0.0, 0.0, None, &mut n);
+            let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+            match l.HitTestTextRange(from, to - from, 0.0, 0.0, Some(&mut m), &mut n) {
+                Ok(()) => m.iter().take(n as usize).map(|m| rect(m.left, m.top, m.width.max(4.0), m.height)).collect(),
+                Err(_) => vec![],
+            }
+        }
+    }
+    /// Which character is at a place, in one line or in a text wrapped at `wrap`.
+    pub fn char_in(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>, x: f32, y: f32) -> usize {
         unsafe {
             let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-            let Ok(l) = self.layout(text, size, weight, None) else { return 0 };
-            if l.HitTestPoint(x, 1.0, &mut trail, &mut inside, &mut m).is_err() {
+            let Ok(l) = self.layout(text, size, weight, wrap) else { return 0 };
+            if l.HitTestPoint(x, y, &mut trail, &mut inside, &mut m).is_err() {
                 return 0;
             }
             let u16s = m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 };

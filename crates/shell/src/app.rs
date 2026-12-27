@@ -12,7 +12,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, Metric, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version, UPDATES};
@@ -83,6 +83,13 @@ pub enum Tick {
     TrayClick,
     /// Login codes have to go after a while.
     Codes,
+    /// A voice note has been played.
+    Voice,
+    /// The calming sound has played long enough.
+    Calm,
+    /// Who is live, and what is new?
+    Twitch,
+    Tube,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -102,6 +109,8 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub well: bool,
+    pub dues: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -121,6 +130,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
+    pub display: Sender<os::display::Cmd>,
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
     pub loader: Loader,
@@ -179,11 +189,21 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// The caret has moved on a page and may be out of sight.
+    pub follow: bool,
+    pub tape: Option<crate::journal::Tape>,
+    /// Pages of the journal as they were, the last change last.
+    pub undo: Vec<(Field, TextBox)>,
+    pub undo_at: Instant,
+    /// Started when they are needed first.
+    pub calm: Option<Sender<smooth_platform::calm::Cmd>>,
+    pub speech: Option<Sender<smooth_platform::speak::Line>>,
+    pub desk: crate::services::Desk,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
-    visible: bool,
+    pub visible: bool,
     listening: bool,
     used: (String, i64),
     /// The last notification shown, and when.
@@ -233,6 +253,9 @@ impl App {
         st.trial = run.trial;
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
+        st.dues = keep::here().load("dues.dat");
+        st.well = keep::here().load("wellness.dat");
+        st.well.repair();
         let open_stash;
         (st.stash, open_stash) = keep::here().stash();
         st.screen = store::load(&file("screen.json"));
@@ -245,6 +268,7 @@ impl App {
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
+            display: os::display::start(link.post(Msg::Display)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
@@ -281,6 +305,13 @@ impl App {
             passing: None,
             active: false,
             covered: vec![],
+            follow: false,
+            tape: None,
+            undo: vec![],
+            undo_at: Instant::now(),
+            calm: None,
+            speech: None,
+            desk: Default::default(),
             reached: vec![],
             revealed: None,
             game: false,
@@ -321,10 +352,12 @@ impl App {
         a.refresh_apps();
         a.wallpaper();
         a.power();
+        let _ = a.to.display.send(os::display::Cmd::Refresh);
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        a.services();
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -435,6 +468,14 @@ impl App {
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
+        if std::mem::take(&mut self.follow) {
+            if let Some((n, slot)) = self.front() {
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+                    let what = s.what.clone();
+                    s.page.follow(cx, &what)
+                });
+            }
+        }
         if std::mem::take(&mut self.reveal) {
             if let Some((n, slot)) = self.front() {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
@@ -460,19 +501,15 @@ impl App {
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-        let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
-            Some(What::Widget(i)) => Some(*i),
-            _ => None,
-        };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let looked_at = matches!(self.panel(), Some(What::System(_)));
+        let stats = looked_at || bar && self.st.cfg.bar.order.contains(&Island::System);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
                 Tick::Stats,
                 if self.st.cpu.len() < 2 {
                     250
-                } else if widget.is_some() {
+                } else if looked_at {
                     1000
                 } else {
                     2000
@@ -523,9 +560,19 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                self.look_for_camera();
+                self.dues();
+                self.look_for_video();
+                self.next_phrase();
+                self.tell();
+                self.dirty |= topic::CALM | topic::TONGUE;
                 keep::tidy();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
+            Tick::Voice => self.played(),
+            Tick::Calm => self.calm_over(),
+            Tick::Twitch => self.twitch_tick(),
+            Tick::Tube => self.tube_tick(),
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
@@ -534,8 +581,8 @@ impl App {
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
+                    Some(What::System(Metric::Memory)) => Some(true),
+                    Some(What::System(Metric::Cpu)) => Some(false),
                     _ => None,
                 };
                 let _ = self.to.stats.send(top);
@@ -712,7 +759,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Twitch, Tick::Tube] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -720,6 +767,11 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                if on {
+                    for t in [Tick::Twitch, Tick::Tube] {
+                        self.later(t, 3000);
+                    }
+                }
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
@@ -866,7 +918,7 @@ impl App {
             }
             Msg::Sound(s) => {
                 // While a slider is being dragged it knows better.
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::Input | Slide::App(_), ..));
                 if !mine && st.sound != s {
                     st.sound = s;
                     self.dirty |= topic::SOUND;
@@ -887,6 +939,29 @@ impl App {
             Msg::InUse(v) => {
                 st.in_use = v;
                 self.dirty |= topic::PRIVACY;
+            }
+            Msg::Display(d) => {
+                st.display = d;
+                self.dirty |= topic::DISPLAY;
+            }
+            Msg::Watching(yes) => self.wellness(yes),
+            Msg::Loudness(v) => self.loudness(v),
+            Msg::Recorded(end) => self.recorded(end),
+            Msg::Said(s) => self.said(s),
+            Msg::Marks(v) => self.marks_found(v),
+            Msg::Twitch(turn, s) => self.twitch_said(turn, s),
+            Msg::Tube(v) => self.tube_heard(v),
+            Msg::Channel(c) => self.channel_found(c),
+            Msg::Vpn(v) => {
+                self.st.vpn = v;
+                self.dirty |= topic::SERVICES;
+            }
+            Msg::Switched(r) => self.vpn_switched(r),
+            Msg::Page(e) => self.page(e),
+            Msg::CalmFailed(()) => self.calm_failed(),
+            Msg::Voices(v) => {
+                self.st.tongue.voices = v;
+                self.dirty |= topic::TONGUE;
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
@@ -1145,6 +1220,7 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
+        let _ = self.to.display.send(os::display::Cmd::Refresh);
         let same = {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
@@ -1387,14 +1463,16 @@ impl App {
             }
         }
     }
-    /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
+    /// Has the pill something to say that is worth coming out for? Over a video only the volume is,
+    /// and a reminder the user asked for: to look away from that very video, for one.
     fn news(&self, full: bool) -> bool {
         let (st, now) = (&self.st, Instant::now());
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        let toast = st.toast.as_ref().filter(|t| t.until > now);
+        st.volume_until.is_some_and(|t| t > now) || toast.is_some_and(|t| !full || matches!(t.to, To::Island(_))) || !full && (shot || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1473,6 +1551,8 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
+            What::System(_) => Island::System,
+            What::Av(_) => Island::Av,
             What::Weather | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -1514,7 +1594,7 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Av(_));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -1527,6 +1607,15 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Widget(Island::Calm) => self.open_calm(),
+            What::Widget(Island::Youtube) => self.tube_seen(),
+            What::Widget(Island::Bookmarks) => self.open_marks(),
+            What::Widget(Island::Language) => self.look_for_voices(),
+            What::Widget(Island::Journal) => {
+                self.st.now = util::local_now();
+                self.open_journal(self.st.today());
+                self.set_field(self.home_field());
+            }
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -1553,19 +1642,117 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::System(_) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
+            What::Av(_) => {
+                self.look_for_camera();
+                let _ = self.to.display.send(os::display::Cmd::Refresh);
+            }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in
+                    [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::Folder, &c.journal.folder), (Field::TwitchId, &c.services.twitch_id)]
+                {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}
+        }
+    }
+    /// The browsers may have saved something since the last time, so they are looked through anew.
+    fn open_marks(&mut self) {
+        self.st.drafts.insert(Field::Marks, TextBox::default());
+        self.set_field(Some(Field::Marks));
+        let post = self.link.post(Msg::Marks);
+        util::thread("bookmarks", move || post(os::bookmarks::all()));
+    }
+    fn marks_found(&mut self, all: Vec<smooth_core::bookmarks::Source>) {
+        let m = &mut self.st.marks;
+        // The way to a folder leads elsewhere once something has moved.
+        if m.all != all {
+            m.path.clear();
+            m.all = all;
+        }
+        // One browser alone is not worth a list.
+        if m.path.is_empty() && m.all.len() == 1 {
+            m.path = vec![0];
+        }
+        m.ready = true;
+        self.dirty |= topic::MARKS;
+    }
+    pub fn go_to_marks(&mut self, f: impl FnOnce(&mut Vec<usize>)) {
+        let m = &mut self.st.marks;
+        f(&mut m.path);
+        if smooth_core::bookmarks::at(&m.all, &m.path).is_none() {
+            m.path.clear();
+        }
+        self.dirty |= topic::MARKS;
+    }
+    /// Nobody would see it, or nobody wants to; and what is on the pill now has its time.
+    pub fn not_now(&self) -> bool {
+        self.game || !self.visible || self.quiet() || self.st.toast.is_some()
+    }
+    /// Say what is due. It is said again tomorrow if nothing happens.
+    fn dues(&mut self) {
+        let today = self.st.today();
+        if self.not_now() || util::idle_seconds() >= 180 {
+            return;
+        }
+        let new: Vec<usize> = (0..self.st.dues.len()).filter(|i| self.st.dues[*i].speaks(today)).collect();
+        let Some(first) = new.first() else { return };
+        let names = new.iter().map(|i| self.st.dues[*i].title.as_str()).collect::<Vec<_>>().join(", ");
+        let when = if new.len() == 1 { crate::views::events::when(&self.st, &self.st.dues[*first]) } else { tr("Events that are due").into() };
+        self.say_from(&names, &smooth_core::i18n::capital(&when), Island::Events);
+        for i in new {
+            self.st.dues[i].told = Some(today);
+        }
+        self.unsaved.dues = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::AGENDA;
+    }
+    /// Is a video playing? The answer goes to `wellness`, which looks at the clock once a minute this way.
+    fn look_for_video(&mut self) {
+        if self.st.cfg.bar.order.contains(&Island::Wellness) {
+            let post = self.link.post(Msg::Watching);
+            util::thread("video", move || post(media::watching()));
+        }
+    }
+    fn wellness(&mut self, video: bool) {
+        let now = smooth_core::wellness::Now {
+            utc: util::now(),
+            today: self.st.today(),
+            here: self.visible && util::idle_seconds() < 180,
+            video: video && self.visible,
+            screen: self.st.screen.total(self.st.today()),
+            quiet: self.not_now(),
+        };
+        let new = self.st.well.pass(now);
+        if let Some(k) = new.first() {
+            use crate::views::wellness::{call, why};
+            let rest = new[1..].iter().map(|k| call(&self.st, k)).collect::<Vec<_>>().join(", ");
+            let body = if rest.is_empty() { why(&self.st, k) } else { rest };
+            self.say_from(&call(&self.st, k), &body, Island::Wellness);
+        }
+        self.unsaved.well = true;
+        self.after(Tick::Save, 60_000);
+        self.dirty |= topic::WELL;
+    }
+    /// A message that leads to the panel of an island.
+    pub fn say_from(&mut self, title: &str, body: &str, i: Island) {
+        self.say(title, body);
+        if let Some(t) = &mut self.st.toast {
+            t.to = To::Island(i);
+        }
+    }
+    fn look_for_camera(&mut self) {
+        let there = os::privacy::camera();
+        if there != self.st.camera {
+            self.st.camera = there;
+            self.dirty |= topic::PRIVACY;
         }
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
@@ -1575,6 +1762,7 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         self.commit_field();
         self.set_field(None);
+        self.save_journal();
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
@@ -1914,6 +2102,12 @@ impl App {
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
+        if was.bar.order != now.bar.order {
+            self.services();
+        }
+        if was.services.camera_on_top != now.services.camera_on_top {
+            os::webview::on_top(now.services.camera_on_top);
+        }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             self.later(Tick::Github, 0);
@@ -1946,9 +2140,16 @@ impl App {
         if u.stash {
             ok &= log::check("saving the list of what was copied", keep::here().save_stash(&st.stash)).is_some();
         }
+        if u.well {
+            ok &= log::check("saving the wellness checks", keep::here().save("wellness.dat", &st.well)).is_some();
+        }
+        if u.dues {
+            ok &= log::check("saving what comes round", keep::here().save("dues.dat", &st.dues)).is_some();
+        }
         if u.screen {
             ok &= log::check("saving the screen time", store::save(&file("screen.json"), &st.screen)).is_some();
         }
+        ok &= self.save_journal();
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -1960,9 +2161,15 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        if self.tape.is_some() {
+            // It is found again by its name, the next time its day is opened.
+            self.stop_tape();
+            std::thread::sleep(Duration::from_millis(200));
+        }
         self.screen_time();
         self.save();
         keep::end();
+        os::webview::close();
         audio::stop_listening();
         keys::stop();
         tray::stop();

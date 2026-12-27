@@ -159,7 +159,7 @@ impl App {
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
-                self.place_caret(n, slot, f, x, true);
+                self.place_caret(n, slot, f, (x, y), true);
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::Island(i) => {
@@ -365,7 +365,7 @@ impl App {
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                self.place_caret(n, slot, *f, (x, y), win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
             }
             _ => {
@@ -506,6 +506,12 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
                 self.dirty |= topic::SOUND;
             }
+            Slide::Input => {
+                self.st.sound.input_volume = v;
+                let _ = self.to.audio.send(audio::Cmd::InputVolume(v));
+                self.dirty |= topic::SOUND;
+            }
+            Slide::Calm => self.calm_volume(v),
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
@@ -619,10 +625,12 @@ impl App {
     // Text.
 
     /// The field that has the caret when nothing else does.
-    fn home_field(&self) -> Option<Field> {
+    pub fn home_field(&self) -> Option<Field> {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Widget(Island::Bookmarks) => Some(Field::Marks),
+            What::Widget(Island::Journal) if !self.st.journal.shut => Some(Field::Journal),
             _ => None,
         }
     }
@@ -637,20 +645,43 @@ impl App {
         }
         self.dirty |= topic::EDIT;
     }
-    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
-        let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
+    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, (x, y): (f32, f32), select: bool) {
+        let Some((at, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.offset(s.rect.x, s.rect.y), q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
         let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
-        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        let wrap = f.page().then_some(at.w);
+        t.place(sh.char_in(&shown, size, 400, wrap, x - at.x, if f.page() { y - at.y } else { 1.0 }), select);
+        self.follow = f.page();
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
     fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let host = self.link_host();
+        if f.page() {
+            self.follow = true;
+            let marked = self.st.drafts.get(&f).is_some_and(|t| !t.selected().is_empty());
+            match k {
+                VK_BACK | VK_DELETE => self.remember(f, marked || ctrl),
+                VK_X | VK_V if ctrl => self.remember(f, true),
+                VK_Z if ctrl => {
+                    self.take_back(f);
+                    self.dirty |= topic::EDIT;
+                    return true;
+                }
+                VK_UP | VK_DOWN => {
+                    self.line(f, k == VK_DOWN, shift);
+                    return false;
+                }
+                _ => {}
+            }
+        }
         let t = self.st.drafts.entry(f).or_default();
         let before = t.text.clone();
         match k {
+            VK_HOME if f.page() && !ctrl => t.go(Move::LineStart, shift),
+            VK_END if f.page() && !ctrl => t.go(Move::LineEnd, shift),
+            VK_RETURN if f.page() => t.write("\n"),
             VK_LEFT => t.go(if ctrl { Move::WordLeft } else { Move::Left }, shift),
             VK_RIGHT => t.go(if ctrl { Move::WordRight } else { Move::Right }, shift),
             VK_HOME => t.go(Move::Start, shift),
@@ -670,7 +701,11 @@ impl App {
             }
             VK_V if ctrl => {
                 if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
-                    t.insert(&s);
+                    if f.page() {
+                        t.write(&s)
+                    } else {
+                        t.insert(&s)
+                    }
                 }
             }
             _ => return false,
@@ -690,9 +725,31 @@ impl App {
         }
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
+        if f.page() {
+            let marked = self.st.drafts.get(&f).is_some_and(|t| !t.selected().is_empty());
+            self.remember(f, marked);
+            self.follow = true;
+        }
         self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
         self.dirty |= topic::EDIT;
         self.edited(f);
+    }
+    /// The caret to the line above or below, as they are on the screen.
+    fn line(&mut self, f: Field, down: bool, select: bool) {
+        let Some((n, slot)) = self.front() else { return };
+        let Some((at, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f)) else { return };
+        let sh = self.gfx.shared.clone();
+        let Some(t) = self.st.drafts.get_mut(&f) else { return };
+        let (x, y, h) = sh.caret_in(&t.text, size, 400, at.w, t.caret);
+        let to = if down { y + h * 1.5 } else { y - h * 0.5 };
+        let all = sh.measure(&t.text, size, 400, Some(at.w)).1;
+        let place = match to {
+            _ if to < 0.0 => 0,
+            _ if to > all => t.len(),
+            _ => sh.char_in(&t.text, size, 400, Some(at.w), x, to),
+        };
+        t.place(place, select);
+        self.dirty |= topic::EDIT;
     }
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
@@ -705,6 +762,8 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Marks => self.dirty |= topic::MARKS,
+            Field::Journal | Field::Voice(_) => self.journal_edited(f),
             _ => {}
         }
     }
@@ -723,7 +782,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Marks) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -748,7 +807,7 @@ impl App {
                 }
                 return;
             }
-            VK_RETURN if self.focus.is_none() => {
+            VK_RETURN if self.focus.is_none() && !self.st.field.is_some_and(Field::page) => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
                     if let Some(h) = hit {
@@ -771,7 +830,7 @@ impl App {
             if self.edit_key(f, k, ctrl, shift) {
                 self.edited(f);
             }
-            if !matches!(k, VK_UP | VK_DOWN) {
+            if f.page() || !matches!(k, VK_UP | VK_DOWN) {
                 return;
             }
         }
@@ -1139,6 +1198,9 @@ impl App {
             }
             (Ask::Text(t), Act::Field(f)) => {
                 self.set_field(Some(*f));
+                if f.page() {
+                    self.remember(*f, true);
+                }
                 self.st.drafts.insert(*f, TextBox::new(&t));
                 self.dirty |= topic::EDIT;
                 self.edited(*f);

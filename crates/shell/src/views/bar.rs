@@ -1,14 +1,16 @@
 //! The bar: the islands and the pill at rest.
+use super::{av, calm, events, journal, services, tongue, wellness};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island};
+use smooth_core::config::{Ai, Count, Detail, Island, Metric};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::wellness::Kind as Check;
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
@@ -80,25 +82,58 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        if ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks) {
+            s.tip = Some([s.label.as_str(), &s.detail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "));
+        }
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
 
 /// What an island says, in words.
 fn detail(st: &State, i: Island) -> String {
-    let s = &st.stats;
     match i {
-        Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
-        Island::Cpu => percent(s.cpu),
-        Island::Disk => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, bytes(d.free), tr("free"))),
-        Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Wellness => st.well.waiting().map_or(String::new(), |c| wellness::call(st, &c.kind)),
+        Island::Journal => journal::sky(st),
+        Island::Events => events::next(st).map_or(String::new(), |d| format!("{}, {}", d.title, events::when(st, d))),
         _ => String::new(),
+    }
+}
+
+/// The same of a part of the system island.
+fn reading(st: &State, m: Metric) -> String {
+    let s = &st.stats;
+    match m {
+        Metric::Memory => format!("{}, {}", percent(memory(st)), bytes(s.mem_used)),
+        Metric::Cpu => percent(s.cpu),
+        Metric::Disk => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, bytes(d.free), tr("free"))),
+        Metric::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+    }
+}
+/// How much of the memory is in use.
+pub fn memory(st: &State) -> f32 {
+    let s = &st.stats;
+    if s.mem_total > 0 {
+        s.mem_used as f32 / s.mem_total as f32
+    } else {
+        0.0
+    }
+}
+/// How full the first disk is.
+pub fn disk(st: &State) -> f32 {
+    st.stats.disks.first().filter(|d| d.total > 0).map_or(0.0, |d| 1.0 - d.free as f32 / d.total as f32)
+}
+pub fn metric_name(m: Metric) -> &'static str {
+    match m {
+        Metric::Cpu => tr("Processor"),
+        Metric::Memory => tr("Memory"),
+        Metric::Disk => tr("Disks"),
+        Metric::Network => tr("Network"),
     }
 }
 
@@ -115,6 +150,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
+                        To::Island(i) => Act::Open(What::Widget(*i)),
                     },
                 )
             }
@@ -127,16 +163,17 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
-        Island::Memory => w("Memory"),
-        Island::Cpu => w("Processor"),
-        Island::Disk => w("Disks"),
-        Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Wellness => w("Wellness"),
+        Island::Events => w("Events"),
+        Island::Journal => w("Journal"),
+        Island::Bookmarks => w("Bookmarks"),
         Island::Startup => Some((tr("Startup apps").to_string(), Act::Url("ms-settings:startupapps".into()))),
-        Island::Status | Island::Apps => None,
+        Island::Status | Island::Apps | Island::System | Island::Av | Island::Calm | Island::Language => None,
+        Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn => None,
     }
 }
 
@@ -231,6 +268,128 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     }
 }
 
+fn metric(f: &mut Flow, st: &State, m: Metric) {
+    let c = f.c;
+    match m {
+        Metric::Memory => {
+            let s = &st.stats;
+            let v = memory(st);
+            gauge(f, v, g::MEMORY);
+            f.gap(8.0);
+            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.gap(6.0);
+            f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
+        }
+        Metric::Cpu => {
+            let v = st.stats.cpu;
+            f.icon(g::CPU, 15.0, c.dim);
+            f.gap(7.0);
+            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.gap(8.0);
+            f.add(52.0, |ui, r| {
+                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+                while h.len() < 30 {
+                    h.insert(0, 0.0);
+                }
+                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
+            });
+        }
+        Metric::Disk => {
+            let d = st.stats.disks.first().cloned().unwrap_or_default();
+            gauge(f, disk(st), g::DISK);
+            f.gap(8.0);
+            f.text(&bytes(d.free), 13.0, 600, c.text);
+            f.gap(5.0);
+            f.text(tr("free"), 12.5, 400, c.dim);
+        }
+        Metric::Network => {
+            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
+                f.text(&glyph.to_string(), 13.0, 600, c.accent);
+                f.gap(4.0);
+                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
+                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
+            }
+        }
+    }
+}
+
+/// Names of the user's own can be of any length.
+fn short(s: &str) -> String {
+    within(s, 22)
+}
+fn within(s: &str, most: usize) -> String {
+    if s.chars().count() <= most {
+        return s.into();
+    }
+    s.chars().take(most - 1).collect::<String>().trim_end().to_string() + "…"
+}
+
+/// A part of an island that is a button of its own.
+fn chunk(f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)) {
+    let from = f.x;
+    // The clickable area goes under what is drawn, so reserve it first.
+    f.gap(9.0);
+    draw(f);
+    f.gap(9.0);
+    let r = rect(from, 4.0, f.x - from, f.h - 8.0);
+    if let Some(ui) = &mut f.ui {
+        let s = ui.spot(r, label, 16.0, act);
+        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.detail = detail;
+    }
+}
+
+/// One of the services: how it is, and what can be done about it at once.
+fn service(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+    let c = f.c;
+    let name = super::settings::island_name(i);
+    let casts = services::casts(st).len();
+    let s = &st.cfg.services;
+    // What is on, what is new, and both in words.
+    let (on, new, words) = match i {
+        Island::Twitch => (st.twitch.live.len(), 0, st.twitch.live.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")),
+        Island::Youtube => {
+            let new = st.tube.unseen(&s.youtube, s.shorts);
+            (casts, new, [(casts, tr("live")), (new, tr("new"))].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", "))
+        }
+        Island::Vpn => (0, 0, services::vpn_words(st).to_string()),
+        _ => (0, 0, st.camera_on.and_then(|i| s.cameras.get(i)).map_or(String::new(), |c| c.name.clone())),
+    };
+    let col = match i {
+        Island::Vpn => services::vpn_color(st),
+        Island::Cameras if st.camera_on.is_some() => c.good,
+        _ if on > 0 => c.bad,
+        _ if new > 0 => c.accent,
+        _ => c.dim,
+    };
+    chunk(f, name, words.clone(), Act::Toggle(What::Widget(i)), &mut |f| {
+        f.icon(services::glyph(i), 15.0, col);
+        if !ctx.tight {
+            f.gap(7.0);
+            f.text(name, 13.0, 600, c.text);
+        }
+        for (n, col) in [(on, c.bad), (new, c.accent)].into_iter().filter(|x| x.0 > 0) {
+            f.gap(6.0);
+            f.text(&n.to_string(), 12.5, 600, col);
+        }
+    });
+    if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+        s.tip = Some([name, &words].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "));
+    }
+    match i {
+        Island::Vpn if st.vpn.0 != smooth_core::services::Vpn::Missing => {
+            let l = if st.vpn.0.wanted() { tr("Disconnect") } else { tr("Connect") };
+            chunk(f, l, name.into(), Act::Serve(Serve::Vpn), &mut |f| f.icon(g::POWER, 14.0, if st.vpn_busy.is_some() { c.faint } else { c.text }));
+        }
+        Island::Cameras if !s.cameras.is_empty() => {
+            let (n, on) = (st.camera_on.unwrap_or(s.camera), st.camera_on.is_some());
+            let l = if on { tr("Close") } else { tr("Live view") };
+            chunk(f, l, s.cameras.get(n).map_or(String::new(), |c| c.name.clone()), Act::Serve(Serve::Camera(n)), &mut |f| f.icon(if on { g::STOP } else { g::PLAY }, 13.0, c.text));
+        }
+        _ => {}
+    }
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -239,19 +398,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Status => {
             f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                // The clickable area goes under what is drawn, so reserve it first.
-                f.gap(9.0);
-                draw(f);
-                f.gap(9.0);
-                let r = rect(from, 4.0, f.x - from, f.h - 8.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                }
-            };
             if let Some(w) = &st.weather {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
@@ -288,50 +434,97 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(6.0);
             return;
         }
+        Island::System => {
+            f.gap(5.0);
+            for m in st.cfg.bar.metrics.iter().take(ctx.metrics) {
+                chunk(f, metric_name(*m), reading(st, *m), Act::Toggle(What::System(*m)), &mut |f| metric(f, st, *m));
+            }
+            f.gap(5.0);
+            return;
+        }
+        Island::Calm => {
+            f.gap(5.0);
+            let on = st.calm.on.is_some();
+            let name = calm::name(&calm::chosen(st));
+            chunk(f, tr("Meditation"), if on { name.clone() } else { String::new() }, Act::Toggle(What::Widget(i)), &mut |f| {
+                f.icon(g::MOON, 15.0, if on { c.accent } else { c.dim });
+                if !ctx.tight {
+                    f.gap(7.0);
+                    f.text(&if on { short(&name) } else { tr("Meditation").to_string() }, 13.0, 600, c.text);
+                }
+                if let Some(n) = calm::left(st) {
+                    f.gap(6.0);
+                    f.sized(&format!("{n} min"), "88 min", 12.5, 400, c.dim);
+                }
+            });
+            chunk(f, if on { tr("Stop") } else { tr("Play") }, name.clone(), Act::Calm(Calming::Toggle), &mut |f| {
+                f.icon(if on { g::STOP } else { g::PLAY }, 13.0, c.text);
+            });
+            f.gap(5.0);
+            return;
+        }
+        Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn => {
+            f.gap(5.0);
+            service(f, st, ctx, i);
+            f.gap(5.0);
+            return;
+        }
+        Island::Language => {
+            f.gap(5.0);
+            let p = st.phrase();
+            let text = p.map_or(tr("Learn a language"), |p| p.text);
+            chunk(f, tr("Language"), text.into(), Act::Toggle(What::Widget(i)), &mut |f| {
+                f.icon(g::LANGUAGE, 14.0, c.dim);
+                f.gap(8.0);
+                f.text(&within(text, if ctx.tight { 24 } else { 44 }), 13.0, 600, c.text);
+            });
+            // A look at it is enough to learn what it means.
+            if let (Some(p), Some(s)) = (p, f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut())) {
+                s.tip = Some(p.meaning.into());
+            }
+            if p.is_some() && tongue::can(st) {
+                chunk(f, tr("Listen"), text.into(), Act::Lesson(Lesson::Say(false)), &mut |f| {
+                    f.icon(g::VOLUME[2], 14.0, c.text);
+                });
+            }
+            f.gap(5.0);
+            return;
+        }
+        Island::Av => {
+            f.gap(5.0);
+            for p in av::parts(st) {
+                let (label, act) = av::press(st, p);
+                chunk(f, label, av::state(st, p), act, &mut |f| {
+                    let shut = av::shut(st, p);
+                    let col = if shut {
+                        c.bad
+                    } else if av::used(st, p) {
+                        c.warn
+                    } else {
+                        c.text
+                    };
+                    f.add(17.0, |ui, r| {
+                        ui.p.icon(av::glyph(st, p), r, 15.0, col);
+                        if shut {
+                            ui.p.chart(r.center(17.0, 17.0), &[1.0, 0.0], 1.8, col, false);
+                        }
+                    });
+                    if p == Av::Output {
+                        f.gap(6.0);
+                        f.sized(&av::state(st, p), "88%", 13.0, 600, c.text);
+                    }
+                });
+                if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+                    s.tip = Some(label.into());
+                }
+            }
+            f.gap(5.0);
+            return;
+        }
         _ => {}
     }
     f.gap(10.0);
     match i {
-        Island::Memory => {
-            let s = &st.stats;
-            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            gauge(f, v, g::MEMORY);
-            f.gap(8.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(6.0);
-            f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
-        }
-        Island::Cpu => {
-            let v = st.stats.cpu;
-            f.icon(g::CPU, 15.0, c.dim);
-            f.gap(7.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(8.0);
-            f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-                while h.len() < 30 {
-                    h.insert(0, 0.0);
-                }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
-            });
-        }
-        Island::Disk => {
-            let d = st.stats.disks.first().cloned().unwrap_or_default();
-            let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
-            gauge(f, v, g::DISK);
-            f.gap(8.0);
-            f.text(&bytes(d.free), 13.0, 600, c.text);
-            f.gap(5.0);
-            f.text(tr("free"), 12.5, 400, c.dim);
-        }
-        Island::Network => {
-            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
-                f.text(&glyph.to_string(), 13.0, 600, c.accent);
-                f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
-                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
-            }
-        }
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
@@ -388,10 +581,82 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
+        Island::Wellness => {
+            if let Some(k) = st.well.waiting() {
+                f.icon(wellness::glyph(&k.kind), 15.0, c.warn);
+                f.gap(7.0);
+                f.text(&short(&wellness::call(st, &k.kind)), 13.0, 600, c.warn);
+            } else {
+                f.icon(g::HEART, 14.0, c.dim);
+                f.gap(8.0);
+                // A video only while there is one.
+                for k in st.well.checks.iter().filter(|k| k.on && (matches!(k.kind, Check::Sit | Check::Water) || k.kind == Check::Video && k.gone > 0)) {
+                    f.add(24.0, |ui, r| {
+                        ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, k.share(), c.accent, c.track);
+                        ui.p.icon(wellness::glyph(&k.kind), r, 10.0, c.dim);
+                    });
+                    f.gap(7.0);
+                }
+                if !ctx.tight {
+                    f.sized(&span(st.screen.total(day)), "8h 88m", 13.0, 600, c.text);
+                }
+            }
+        }
+        Island::Journal => {
+            if let Some((since, _)) = st.journal.recording {
+                f.icon(g::MIC, 14.0, c.bad);
+                f.gap(7.0);
+                return f.sized(&smooth_core::date::countdown(since.elapsed().as_secs() as i64), "88:88", 13.0, 600, c.bad);
+            }
+            let (day, cfg) = (st.today(), &st.cfg.journal);
+            f.icon(g::JOURNAL, 14.0, c.dim);
+            if cfg.sun {
+                f.gap(8.0);
+                f.text(journal::sign_picture(smooth_core::psyche::sky(day, &crate::journal::midnight).sign), 14.0, 400, c.text);
+            }
+            if cfg.moon {
+                f.gap(8.0);
+                f.text(journal::moon_picture(smooth_core::psyche::moon(day, &crate::journal::midnight).phase), 14.0, 400, c.text);
+            }
+            if !ctx.tight {
+                f.gap(8.0);
+                f.text(if cfg.word { smooth_core::psyche::word(day).word } else { tr("Journal") }, 13.0, 600, c.text);
+            }
+        }
+        Island::Events => {
+            let next = events::next(st);
+            let col = match next.map(|d| d.left(st.today())) {
+                Some(..0) => c.bad,
+                Some(0) => c.warn,
+                _ => c.dim,
+            };
+            f.icon(g::CALENDAR, 14.0, col);
+            f.gap(7.0);
+            match next {
+                Some(d) => {
+                    if !ctx.tight {
+                        f.text(&short(&d.title), 13.0, 600, c.text);
+                        f.gap(6.0);
+                    }
+                    f.text(&smooth_core::due::away(d.left(st.today())), 12.5, 400, col);
+                }
+                None if ctx.tight => {}
+                None => f.text(tr("Events"), 13.0, 600, c.text),
+            }
+        }
+        Island::Bookmarks => {
+            f.icon(g::STAR, 14.0, c.dim);
+            if !ctx.tight {
+                f.gap(7.0);
+                f.text(tr("Bookmarks"), 13.0, 600, c.text);
+            }
+        }
         Island::Startup => {
             f.icon(g::APPS, 14.0, c.dim);
-            f.gap(7.0);
-            f.text(tr("Startup apps"), 13.0, 600, c.text);
+            if !ctx.tight {
+                f.gap(7.0);
+                f.text(tr("Startup apps"), 13.0, 600, c.text);
+            }
         }
         Island::Wallpaper => {
             f.x = 5.0;

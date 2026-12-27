@@ -7,7 +7,9 @@ use std::time::Instant;
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
+use windows::Media::MediaPlaybackType;
 use windows::Storage::Streams::*;
+use windows::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -137,6 +139,33 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
         sources,
     })
+}
+
+/// Browsers call everything music, and some players say nothing about what they play.
+const PLAYERS: [&str; 16] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf", "vlc", "mpc-hc", "mpc-be", "mpv", "potplayer", "zunevideo", "netflix"];
+/// Whether a program keeps the screen on, as they do while they show a video.
+pub fn screen_held() -> bool {
+    let mut s = 0u32;
+    unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, Some(&mut s as *mut _ as _), 4) }.is_ok() && s & ES_DISPLAY_REQUIRED.0 != 0
+}
+/// Whether a video is playing, as far as can be told: something plays, it may be a video, and the screen has to stay
+/// on. Waits for other programs, so not for the thread of the interface.
+pub fn watching() -> bool {
+    if !screen_held() {
+        return false;
+    }
+    let playing = |s: Session| -> Result<bool> {
+        let i = s.GetPlaybackInfo()?;
+        if i.PlaybackStatus()? != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
+            return Ok(false);
+        }
+        let app = s.SourceAppUserModelId()?.to_string().to_lowercase();
+        let video = i.PlaybackType().and_then(|t| t.Value()).is_ok_and(|t| t == MediaPlaybackType::Video);
+        // Firefox goes by a number.
+        Ok(video || PLAYERS.iter().any(|p| app.contains(p)) || app.len() == 16 && app.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let all = Manager::RequestAsync().and_then(|a| a.join()).and_then(|m| m.GetSessions());
+    all.is_ok_and(|v| v.into_iter().any(|s| playing(s).unwrap_or(false)))
 }
 
 pub fn start(post: Post<Option<Track>>) -> Sender<Cmd> {

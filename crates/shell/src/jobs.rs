@@ -31,6 +31,25 @@ pub enum Msg {
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
+    Display(os::display::Display),
+    /// Whether a video is playing.
+    Watching(bool),
+    /// How loud the voice note is, that it has ended, and what was said in it.
+    Loudness(f32),
+    Recorded(Result<(), String>),
+    Said(crate::journal::Said),
+    /// A calming sound could not be played.
+    CalmFailed(()),
+    Voices(Vec<String>),
+    Marks(Vec<smooth_core::bookmarks::Source>),
+    Twitch(u64, crate::services::Said),
+    Tube(Vec<smooth_core::services::Heard>),
+    /// The channel somebody typed in, if there is one.
+    Channel(Option<smooth_core::services::Channel>),
+    Vpn((smooth_core::services::Vpn, String)),
+    /// It has done what it was asked to, or not.
+    Switched(Result<(), String>),
+    Page(os::webview::Event),
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
