@@ -14,7 +14,8 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 **The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, cameras, Twitch, YouTube, a VPN switch, AI plan limits, GitHub
 activity, screen time, wallpaper, and a link to the apps that start with Windows. Open apps come first. After a line
-and an arrow come the pinned ones, hidden until you press the arrow; one that runs is always there. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
+and an arrow come the pinned ones, hidden until you press the arrow; one that runs is always there. Drag islands and apps to reorder them. *Settings → Islands* sets how much each island
+shows, only its icon, the usual, or all details, and which parts it has in which order. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
 screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
@@ -49,14 +50,17 @@ The journal has a page for every day. It saves itself while you write, as a Mark
 which any program can open; it is not encrypted, and it stays when you remove Smooth. A voice note is recorded next to it and then
 written down on this PC: by Windows, or much better by [Whisper](https://github.com/ggml-org/whisper.cpp), which the journal
 offers to download once (200 MB, checked against a fixed SHA-256). Above the page are a word for the day, a tarot card, the sign and
-season of the sun and the phase of the moon; *Settings → Bar → In the journal* chooses which, and the folder. The cards are the
+season of the sun and the phase of the moon; *Settings → Islands* chooses which, their order, and the folder. The cards are the
 [deck of 1909](assets/tarot), in the public domain; for your own, put pictures into *Smooth Tarot* in your user folder.
 
-The audio and video island shows the output, the microphone, the camera and the screens. One click mutes every microphone, or
-turns the camera off for all programs, for which Windows asks permission; the panel changes devices, the sample rate and bit depth of the output, how the screens
+The audio and video island shows the output, the microphone, the camera and the screens. One click turns off every microphone, or
+the camera, for all programs and until you turn it on again. For the camera Windows asks permission the first time; then a copy of Smooth in
+*Program Files*, which other programs cannot change, and a task named *Smooth camera* do it without asking. Any program of yours could start that task, but
+all it does is turn cameras on and off. Removing Smooth removes both. A helper in the background that holds on
+to it is ended; a program with a window is left alone, and you are told its name; the panel changes devices, the sample rate and bit depth of the output, how the screens
 share the picture, and how fast they refresh.
 
-The system monitor holds the processor, memory, disks and network in one island; *Settings → Bar* has a switch for each. A click
+The system monitor holds the processor, memory, disks and network in one island. A click
 on a part opens more about it. For the processor and memory that includes the programs that take the most, and a click on one offers to quit it, or to end it if it no longer answers.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
@@ -139,7 +143,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.2.exe
+Get-FileHash .\Smooth-Setup-V1.3.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:

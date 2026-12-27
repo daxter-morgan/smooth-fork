@@ -12,7 +12,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, display, log, media, net, notify, power, privacy, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, camera, clipboard, display, log, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -307,6 +307,9 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MuteInputs(on));
                 self.dirty |= topic::SOUND;
             }
+            Act::BlockInputs(on) => {
+                let _ = self.to.audio.send(audio::Cmd::BlockInputs(on));
+            }
             // What came of it is shown when it is known; a device can say no.
             Act::Format(f) => {
                 let _ = self.to.audio.send(audio::Cmd::Format(f));
@@ -319,7 +322,9 @@ impl App {
             Act::Camera(on) => {
                 if !std::mem::replace(&mut self.st.camera_asked, true) {
                     let post = self.link.post(crate::jobs::Msg::Camera);
-                    util::thread("camera", move || post(privacy::switch_camera(on)));
+                    // What has a window or an icon may have something to lose. The user can close it.
+                    let spare: Vec<u32> = self.st.wins.iter().map(|w| w.pid).chain(self.st.tray.iter().map(|i| i.pid())).chain([std::process::id()]).collect();
+                    util::thread("camera", move || post(camera::switch(on, &spare)));
                 }
             }
             Act::Layout(l) => {
@@ -337,6 +342,7 @@ impl App {
                     Do::Done => w.done(i),
                     Do::Flip => w.flip(i),
                     Do::Step(up) => w.step(i, up),
+                    Do::Move(earlier) => w.shift(i, earlier),
                     Do::Delete => w.delete(i),
                 }
                 self.well_changed();

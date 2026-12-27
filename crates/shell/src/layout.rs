@@ -13,12 +13,13 @@ pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
-/// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps` and `ctx.metrics`.
+/// Places in units of the interface, on a screen of `w`×`h` such units. Fills in what of `ctx` depends on the room there is.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    (ctx.metrics, ctx.tight) = (st.cfg.bar.metrics.len(), false);
+    let wide = bar::expanded(st);
+    (ctx.metrics, ctx.expanded, ctx.tight) = (st.cfg.bar.metrics.len(), wide.len(), false);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // The apps take what the others leave.
     let n = st.tasks.len();
@@ -30,7 +31,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
-        // First everyone draws in a little.
+        // Details go first, one island after the other.
+        if ctx.expanded > 0 {
+            ctx.expanded -= 1;
+            let less = wide[ctx.expanded];
+            let w = bar::size(st, sh, *ctx, less).0;
+            items.iter_mut().filter(|i| i.kind == less && i.kind != Island::Apps).for_each(|i| i.w = w);
+            continue;
+        }
+        // Then everyone draws in a little.
         if !ctx.tight {
             ctx.tight = true;
             items.iter_mut().filter(|i| i.kind != Island::Apps).for_each(|i| i.w = bar::size(st, sh, *ctx, i.kind).0);
@@ -103,7 +112,7 @@ mod tests {
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
-        (Ctx { apps: 0, metrics: 4, tight: false, monitor: 0, w, h }, State::new(Default::default(), look))
+        (Ctx { apps: 0, metrics: 4, expanded: 0, tight: false, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -139,6 +148,29 @@ mod tests {
             }
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
+        }
+    }
+    #[test]
+    fn details_go_one_island_after_the_other() {
+        use smooth_core::config::View;
+        let sh = shared();
+        let mut st = screen(0.0, 0.0).1;
+        st.cfg.bar.order = vec![Island::System, Island::Av, Island::Status, Island::Pill, Island::Apps];
+        let width = |st: &State, w: f32, i: Island| {
+            let mut ctx = screen(w, 900.0).0;
+            islands(st, &sh, &mut ctx, None).iter().find(|x| x.0 == i).map_or(0.0, |x| x.1.w)
+        };
+        let usual = [Island::System, Island::Status].map(|i| width(&st, 3000.0, i));
+        for i in [Island::System, Island::Av, Island::Status] {
+            st.cfg.bar.set_view(i, View::Expanded);
+        }
+        let full = [Island::System, Island::Status].map(|i| width(&st, 3000.0, i));
+        assert!(full[0] > usual[0] && full[1] > usual[1]);
+        // Somewhere in between the far one has given way and the near one has not.
+        assert!((800..3000).step_by(20).any(|w| width(&st, w as f32, Island::System) == usual[0] && width(&st, w as f32, Island::Status) == full[1]));
+        for i in [Island::System, Island::Status] {
+            st.cfg.bar.set_view(i, View::Minimal);
+            assert!(width(&st, 3000.0, i) < usual[usize::from(i == Island::Status)]);
         }
     }
     #[test]

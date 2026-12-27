@@ -22,7 +22,7 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 fn brightness_never_controls_a_different_screen() {
     let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
     let mut st = State::new(Default::default(), look);
-    let ctx = Ctx { apps: 10, metrics: 4, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
+    let ctx = Ctx { apps: 10, metrics: 4, expanded: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });

@@ -153,6 +153,73 @@ impl Island {
     }
 }
 
+/// How much an island says: only its icon, a few words too, or all there is room for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum View {
+    Minimal,
+    #[default]
+    Standard,
+    Expanded,
+}
+
+/// One part of the audio and video island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Av {
+    Output,
+    Input,
+    Camera,
+    Screens,
+}
+impl Av {
+    pub const ALL: [Av; 4] = [Av::Output, Av::Input, Av::Camera, Av::Screens];
+}
+
+/// One part of the island with the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusPart {
+    Weather,
+    Quick,
+    Clock,
+}
+impl StatusPart {
+    pub const ALL: [StatusPart; 3] = [StatusPart::Weather, StatusPart::Quick, StatusPart::Clock];
+}
+
+/// What stands above an entry of the journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Psyche {
+    Word,
+    Tarot,
+    Sun,
+    Moon,
+}
+impl Psyche {
+    pub const ALL: [Psyche; 4] = [Psyche::Word, Psyche::Tarot, Psyche::Sun, Psyche::Moon];
+}
+
+/// Swap one of a list with its neighbour, if there is one on that side.
+pub fn shift<T: PartialEq>(v: &mut [T], x: &T, earlier: bool) {
+    let Some(i) = v.iter().position(|y| y == x) else { return };
+    let to = if earlier { i.checked_sub(1) } else { Some(i + 1).filter(|n| *n < v.len()) };
+    if let Some(n) = to {
+        v.swap(i, n);
+    }
+}
+fn flip_in<T: PartialEq>(v: &mut Vec<T>, x: T) {
+    match v.iter().position(|y| *y == x) {
+        Some(i) => drop(v.remove(i)),
+        None => v.push(x),
+    }
+}
+fn once<T: Copy + Eq + std::hash::Hash>(v: &mut Vec<T>) {
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|x| seen.insert(*x));
+}
+
 /// One part of the system island.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -249,6 +316,8 @@ pub struct JournalCfg {
     pub sun: bool,
     pub moon: bool,
     pub tarot: bool,
+    /// All four of them, the first on top.
+    pub order: Vec<Psyche>,
     /// Write down what is said in voice notes.
     pub transcribe: bool,
     /// Empty for the usual one.
@@ -258,7 +327,32 @@ pub struct JournalCfg {
 }
 impl Default for JournalCfg {
     fn default() -> Self {
-        Self { word: true, sun: true, moon: true, tarot: true, transcribe: true, folder: String::new(), deck: String::new() }
+        Self { word: true, sun: true, moon: true, tarot: true, order: Psyche::ALL.to_vec(), transcribe: true, folder: String::new(), deck: String::new() }
+    }
+}
+impl JournalCfg {
+    fn part(&mut self, p: Psyche) -> &mut bool {
+        match p {
+            Psyche::Word => &mut self.word,
+            Psyche::Tarot => &mut self.tarot,
+            Psyche::Sun => &mut self.sun,
+            Psyche::Moon => &mut self.moon,
+        }
+    }
+    pub fn flip(&mut self, p: Psyche) {
+        *self.part(p) ^= true;
+    }
+    pub fn has(&self, p: Psyche) -> bool {
+        match p {
+            Psyche::Word => self.word,
+            Psyche::Tarot => self.tarot,
+            Psyche::Sun => self.sun,
+            Psyche::Moon => self.moon,
+        }
+    }
+    /// What is to be seen, in its order.
+    pub fn parts(&self) -> impl Iterator<Item = Psyche> + '_ {
+        self.order.iter().copied().filter(|p| self.has(*p))
     }
 }
 
@@ -304,6 +398,11 @@ pub struct Bar {
     pub order: Vec<Island>,
     /// What the system island shows, from left to right.
     pub metrics: Vec<Metric>,
+    /// The same of the audio and video island, and of the one with the clock.
+    pub av: Vec<Av>,
+    pub status: Vec<StatusPart>,
+    /// How much each island says. Those that are not in here say the usual.
+    pub views: BTreeMap<Island, View>,
     pub all_screens: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
@@ -444,6 +543,9 @@ impl Default for Bar {
             edge: Edge::Bottom,
             order: vec![System, Av, Startup, Wellness, Events, Journal, Language, Calm, Bookmarks, Status, Pill, Apps, Ai],
             metrics: vec![Metric::Cpu, Metric::Memory, Metric::Disk],
+            av: self::Av::ALL.to_vec(),
+            status: StatusPart::ALL.to_vec(),
+            views: BTreeMap::new(),
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
@@ -521,6 +623,32 @@ impl Bar {
         self.order.push(i);
         if i == Island::System && self.metrics.is_empty() {
             self.metrics = Bar::default().metrics;
+        }
+        if i == Island::Av && self.av.is_empty() {
+            self.av = Av::ALL.to_vec();
+        }
+    }
+    pub fn view(&self, i: Island) -> View {
+        self.views.get(&i).copied().unwrap_or_default()
+    }
+    pub fn set_view(&mut self, i: Island, v: View) {
+        if v == View::default() {
+            self.views.remove(&i);
+        } else {
+            self.views.insert(i, v);
+        }
+    }
+    /// Show or hide a part of the audio and video island. Without any there is no island either.
+    pub fn flip_av(&mut self, p: Av) {
+        flip_in(&mut self.av, p);
+        if self.av.is_empty() {
+            self.order.retain(|x| *x != Island::Av);
+        }
+    }
+    /// The same of the island with the clock, which has to stay: its last part does too.
+    pub fn flip_status(&mut self, p: StatusPart) {
+        if self.status != [p] {
+            flip_in(&mut self.status, p);
         }
     }
     /// Show or hide a part of the system island. Without any there is no island either.
@@ -614,8 +742,18 @@ impl Config {
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
-        let mut seen = std::collections::HashSet::new();
-        self.bar.metrics.retain(|m| seen.insert(*m));
+        once(&mut self.bar.metrics);
+        once(&mut self.bar.av);
+        once(&mut self.bar.status);
+        if self.bar.av.is_empty() {
+            self.bar.order.retain(|i| *i != Island::Av);
+        }
+        if self.bar.status.is_empty() {
+            self.bar.status = StatusPart::ALL.to_vec();
+        }
+        // Those that are missing go last.
+        self.journal.order.extend(Psyche::ALL);
+        once(&mut self.journal.order);
         if self.bar.metrics.is_empty() {
             self.bar.order.retain(|i| *i != Island::System);
         }
@@ -725,6 +863,39 @@ mod tests {
         assert!(b.order.contains(&Island::System) && !b.metrics.is_empty());
         let c = Config::parse("[bar]\norder = [\"system\", \"pill\"]\nmetrics = []\n");
         assert!(!c.bar.order.contains(&Island::System));
+    }
+    #[test]
+    fn parts_and_views_are_kept_and_made_good() {
+        let mut c = Config::default();
+        c.bar.set_view(Island::System, View::Minimal);
+        c.bar.set_view(Island::ScreenTime, View::Expanded);
+        c.bar.set_view(Island::Av, View::Standard);
+        assert_eq!(c.bar.views.len(), 2, "the usual need not be written down");
+        shift(&mut c.bar.av, &Av::Camera, true);
+        shift(&mut c.bar.av, &Av::Output, true);
+        assert_eq!(c.bar.av, [Av::Output, Av::Camera, Av::Input, Av::Screens]);
+        let back = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(back.bar, c.bar);
+        assert_eq!((back.bar.view(Island::ScreenTime), back.bar.view(Island::Pill)), (View::Expanded, View::Standard));
+
+        let mut c = Config::parse("[bar]\nav = [\"camera\", \"camera\"]\nstatus = []\n[journal]\nmoon = false\norder = [\"moon\", \"word\"]\n");
+        c.repair();
+        assert_eq!((c.bar.av.as_slice(), c.bar.status.len()), (&[Av::Camera][..], 3));
+        assert_eq!(c.journal.order, [Psyche::Moon, Psyche::Word, Psyche::Tarot, Psyche::Sun]);
+        assert_eq!(c.journal.parts().collect::<Vec<_>>(), [Psyche::Word, Psyche::Tarot, Psyche::Sun]);
+    }
+    #[test]
+    fn the_clock_keeps_its_last_part_and_other_islands_go_with_theirs() {
+        let mut b = Bar { status: vec![StatusPart::Clock], av: vec![Av::Input], order: vec![Island::Av, Island::Status], ..Bar::default() };
+        b.flip_status(StatusPart::Clock);
+        assert_eq!(b.status, [StatusPart::Clock]);
+        b.flip_status(StatusPart::Weather);
+        b.flip_status(StatusPart::Clock);
+        assert_eq!(b.status, [StatusPart::Weather]);
+        b.flip_av(Av::Input);
+        assert_eq!(b.order, [Island::Status]);
+        b.flip(Island::Av);
+        assert_eq!(b.av.len(), 4);
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

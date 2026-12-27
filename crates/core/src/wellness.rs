@@ -98,24 +98,33 @@ impl Default for Wellness {
 impl Wellness {
     /// Make good what a file may lack.
     pub fn repair(&mut self) {
-        for (i, c) in Wellness::default().checks.into_iter().enumerate() {
-            match self.checks.iter().position(|x| x.kind == c.kind) {
-                Some(at) => {
-                    let c = self.checks.remove(at);
-                    self.checks.insert(i, c);
-                }
-                None => self.checks.insert(i, c),
-            }
-        }
-        let mut n = 0;
+        // Their order is the user's. Those of this program are there once each.
+        let usual = Wellness::default().checks;
+        let (mut seen, mut own) = (vec![], 0);
         self.checks.retain(|c| {
-            n += 1;
-            n <= 4 || matches!(c.kind, Kind::Own(_)) && n <= MOST
+            if let Kind::Own(_) = c.kind {
+                own += 1;
+                return own + usual.len() <= MOST;
+            }
+            let first = !seen.contains(&c.kind);
+            seen.push(c.kind.clone());
+            first
         });
+        for c in usual.into_iter().filter(|c| !seen.contains(&c.kind)) {
+            let at = self.checks.iter().rposition(|c| !matches!(c.kind, Kind::Own(_))).map_or(0, |i| i + 1);
+            self.checks.insert(at, c);
+        }
         for c in &mut self.checks {
             c.every = c.every.clamp(60, 86_400);
             c.gone = c.gone.max(0);
             c.told = c.told.min(c.gone);
+        }
+    }
+    /// Swap a check with the one before or after it.
+    pub fn shift(&mut self, i: usize, earlier: bool) {
+        let to = if earlier { i.wrapping_sub(1) } else { i + 1 };
+        if i.max(to) < self.checks.len() {
+            self.checks.swap(i, to);
         }
     }
     /// Look at the clock. Gives back what has to be said now.
@@ -347,9 +356,28 @@ mod tests {
     fn a_damaged_file_is_made_good() {
         let mut w: Wellness = serde_json::from_str(r#"{"checks":[{"kind":{"own":"Walk"},"every":0,"on":true,"told":9},{"kind":"water","every":600,"on":false}]}"#).unwrap();
         w.repair();
-        assert_eq!(w.checks.iter().map(|c| c.kind.clone()).collect::<Vec<_>>(), [Kind::Sit, Kind::Water, Kind::Video, Kind::Screen, Kind::Own("Walk".into())]);
-        assert_eq!((w.checks[1].every, w.checks[1].on, w.checks[4].every, w.checks[4].told), (600, false, 60, 0));
+        assert_eq!(w.checks.iter().map(|c| c.kind.clone()).collect::<Vec<_>>(), [Kind::Own("Walk".into()), Kind::Water, Kind::Sit, Kind::Video, Kind::Screen]);
+        assert_eq!((w.checks[1].every, w.checks[1].on, w.checks[0].every, w.checks[0].told), (600, false, 60, 0));
         let again: Wellness = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(again, w);
+    }
+    #[test]
+    fn the_order_is_the_users() {
+        let mut w = Wellness::default();
+        w.shift(0, true);
+        w.shift(3, false);
+        assert_eq!(w, Wellness::default(), "there is nothing on that side");
+        w.shift(3, true);
+        w.shift(1, true);
+        let kinds = |w: &Wellness| w.checks.iter().map(|c| c.kind.clone()).collect::<Vec<_>>();
+        let now = kinds(&w);
+        assert_eq!(now, [Kind::Water, Kind::Sit, Kind::Screen, Kind::Video]);
+        w.repair();
+        assert_eq!(kinds(&w), now);
+        w.checks.remove(1);
+        w.checks.push(w.checks[0].clone());
+        w.repair();
+        assert_eq!(kinds(&w).len(), 4);
+        assert!(w.get(&Kind::Sit).is_some());
     }
 }

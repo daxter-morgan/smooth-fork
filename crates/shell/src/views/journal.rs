@@ -4,6 +4,7 @@ use crate::journal::midnight;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::Psyche;
 use smooth_core::date::{countdown, Date};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::{journal, psyche, rect, Rect};
@@ -86,24 +87,40 @@ fn lit(m: psyche::Moon) -> String {
 pub fn sky(st: &State) -> String {
     let (day, j) = (st.today(), &st.cfg.journal);
     let mut v = vec![];
-    if j.word {
-        v.push(psyche::word(day).word.to_string());
-    }
-    if j.sun {
-        v.push(sign_name(psyche::sky(day, &midnight).sign).into());
-    }
-    if j.moon {
-        v.push(moon_name(psyche::moon(day, &midnight).phase).into());
+    for p in j.parts() {
+        match p {
+            Psyche::Word => v.push(psyche::word(day).word.to_string()),
+            Psyche::Sun => v.push(sign_name(psyche::sky(day, &midnight).sign).into()),
+            Psyche::Moon => v.push(moon_name(psyche::moon(day, &midnight).phase).into()),
+            Psyche::Tarot => {}
+        }
     }
     v.join(", ")
 }
 
+/// The lines above the entry. The sun and the moon share one if they are neighbours.
+fn lines(st: &State) -> Vec<Vec<Psyche>> {
+    let mut v: Vec<Vec<Psyche>> = vec![];
+    for p in st.cfg.journal.parts().filter(|p| *p != Psyche::Tarot || st.journal.card.is_some()) {
+        let sky = |p: &Psyche| matches!(p, Psyche::Sun | Psyche::Moon);
+        match v.last_mut() {
+            Some(l) if sky(&p) && l.iter().all(sky) => l.push(p),
+            _ => v.push(vec![p]),
+        }
+    }
+    v
+}
 fn above(st: &State) -> f32 {
-    let j = &st.cfg.journal;
-    let card = if st.journal.card.is_some() && j.tarot { CARD + GAP } else { 0.0 };
-    let (word, sky) = (if j.word { WORD + GAP } else { 0.0 }, if j.sun || j.moon { SKY + GAP } else { 0.0 });
-    if card + word + sky > 0.0 {
-        HEAD + card + word + sky + 4.0
+    let all: f32 = lines(st)
+        .iter()
+        .map(|l| match l[0] {
+            Psyche::Word => WORD + GAP,
+            Psyche::Tarot => CARD + GAP,
+            Psyche::Sun | Psyche::Moon => SKY + GAP,
+        })
+        .sum();
+    if all > 0.0 {
+        HEAD + all + 4.0
     } else {
         0.0
     }
@@ -153,37 +170,50 @@ pub fn draw(ui: &mut Ui) {
 }
 fn psyche_section(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let (day, cfg) = (st.journal.day, &st.cfg.journal);
+    let day = st.journal.day;
     ui.text(tr("Psyche"), a.cut_top(HEAD).inset(4.0, 0.0), 12.5, 600, c.dim);
-    if cfg.word {
-        let w = psyche::word(day);
-        let r = a.cut_top(WORD);
-        a.cut_top(GAP);
-        ui.p.fill(r, 14.0, c.card);
-        let r = r.inset(14.0, 9.0);
-        let wide = ui.p.measure(w.word, 15.0, 600).ceil() + 1.0;
-        ui.text(w.word, rect(r.x, r.y, wide, 20.0), 15.0, 600, c.text);
-        ui.text(w.kind, rect(r.x + wide + 8.0, r.y + 1.0, 90.0, 20.0), 12.0, 400, c.faint);
-        ui.right(tr("Word of the day"), rect(r.right() - 160.0, r.y, 160.0, 20.0), 11.5, 400, c.faint);
-        ui.para(w.meaning, rect(r.x, r.y + 22.0, r.w, 36.0), 12.5, c.dim);
+    for line in lines(st) {
+        match line[0] {
+            Psyche::Word => word(ui, &mut a, day),
+            Psyche::Tarot => {
+                let r = a.cut_top(CARD);
+                a.cut_top(GAP);
+                if let Some(card) = &st.journal.card {
+                    tarot(ui, r, card);
+                }
+            }
+            Psyche::Sun | Psyche::Moon => heavens(ui, &mut a, day, &line),
+        }
     }
-    if let Some(card) = st.journal.card.as_ref().filter(|_| cfg.tarot) {
-        let r = a.cut_top(CARD);
-        a.cut_top(GAP);
-        tarot(ui, r, card);
-    }
+}
+fn word(ui: &mut Ui, a: &mut Rect, day: Date) {
+    let c = ui.c;
+    let w = psyche::word(day);
+    let r = a.cut_top(WORD);
+    a.cut_top(GAP);
+    ui.p.fill(r, 14.0, c.card);
+    let r = r.inset(14.0, 9.0);
+    let wide = ui.p.measure(w.word, 15.0, 600).ceil() + 1.0;
+    ui.text(w.word, rect(r.x, r.y, wide, 20.0), 15.0, 600, c.text);
+    ui.text(w.kind, rect(r.x + wide + 8.0, r.y + 1.0, 90.0, 20.0), 12.0, 400, c.faint);
+    ui.right(tr("Word of the day"), rect(r.right() - 160.0, r.y, 160.0, 20.0), 11.5, 400, c.faint);
+    ui.para(w.meaning, rect(r.x, r.y + 22.0, r.w, 36.0), 12.5, c.dim);
+}
+/// The sun, the moon, or both side by side.
+fn heavens(ui: &mut Ui, a: &mut Rect, day: Date, which: &[Psyche]) {
+    let c = ui.c;
     let mut cards = vec![];
-    if cfg.sun {
-        cards.push((sign_picture(psyche::sky(day, &midnight).sign), sign_name(psyche::sky(day, &midnight).sign), turn(day)));
-    }
-    if cfg.moon {
-        let m = psyche::moon(day, &midnight);
-        cards.push((moon_picture(m.phase), moon_name(m.phase), lit(m)));
-    }
-    if cards.is_empty() {
-        return;
+    for p in which {
+        if *p == Psyche::Sun {
+            let sign = psyche::sky(day, &midnight).sign;
+            cards.push((sign_picture(sign), sign_name(sign), turn(day)));
+        } else {
+            let m = psyche::moon(day, &midnight);
+            cards.push((moon_picture(m.phase), moon_name(m.phase), lit(m)));
+        }
     }
     let mut row = a.cut_top(SKY);
+    a.cut_top(GAP);
     let w = (row.w - GAP * (cards.len() - 1) as f32) / cards.len() as f32;
     for (picture, name, sub) in cards {
         let r = row.cut_left(w);

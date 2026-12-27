@@ -60,6 +60,8 @@ pub struct Sound {
     pub input_volume: f32,
     /// Not one of them can be heard.
     pub input_muted: bool,
+    /// All of them are switched off here, so there are no inputs for any program.
+    pub input_off: bool,
     /// Of the output. Known only while someone is looking, as are those it could have.
     pub format: Option<Format>,
     pub formats: Vec<Format>,
@@ -77,6 +79,8 @@ pub enum Cmd {
     Device(String),
     InputVolume(f32),
     MuteInputs(bool),
+    /// Switch every microphone off, or give back those that were.
+    BlockInputs(bool),
     Format(Format),
     Session(String, f32),
     SessionMute(String, bool),
@@ -97,6 +101,7 @@ unsafe trait IPolicyConfig: IUnknown {
     fn i(&self) -> HRESULT;
     fn j(&self) -> HRESULT;
     fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+    fn SetEndpointVisibility(&self, id: PCWSTR, visible: BOOL) -> HRESULT;
 }
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -276,7 +281,107 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
+/// Switch a microphone off for every program, as *Disable* does in the sound settings of Windows, or on again. Muting is
+/// left to the device by most of them, and not every device does as it is told.
+pub fn allow(id: &str, on: bool) -> bool {
+    let done = policy().and_then(|p| unsafe { p.SetEndpointVisibility(PCWSTR(HSTRING::from(id).as_ptr()), on.into()).ok() });
+    done.inspect_err(|e| crate::log::warn(format!("a microphone could not be switched: {e}"))).is_ok()
+}
+/// The programs that listen to any microphone right now, by their paths. Windows no longer writes this down where others
+/// can read it, but whoever records through it has a session with the device.
+pub fn listeners() -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let Ok(e) = enumerator() else { return out };
+    for d in devices(&e, eCapture).unwrap_or_default() {
+        let Ok(d) = (unsafe { e.GetDevice(&HSTRING::from(&d.id)) }) else { continue };
+        for s in sessions(&d) {
+            if s.playing && !s.exe.is_empty() && !out.contains(&s.exe) {
+                out.push(s.exe);
+            }
+        }
+    }
+    out
+}
+
+/// For finding faults: the id and name of each microphone, whether it mutes itself, how loud it is now, and who listens.
+pub fn inputs_in_detail() -> Vec<(String, String, bool, f32, Vec<String>)> {
+    let mut out = vec![];
+    let Ok(e) = enumerator() else { return out };
+    for d in devices(&e, eCapture).unwrap_or_default() {
+        unsafe {
+            let Ok(x) = e.GetDevice(&HSTRING::from(&d.id)) else { continue };
+            let own = x.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).and_then(|v| v.QueryHardwareSupport()).unwrap_or(0) & ENDPOINT_HARDWARE_SUPPORT_MUTE != 0;
+            let loud = x.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(-1.0);
+            let who = sessions(&x).into_iter().filter(|s| s.playing).map(|s| crate::util::file_stem(&s.exe)).collect();
+            out.push((d.id, d.name, own, loud, who));
+        }
+    }
+    out
+}
+
 /// Runs until the sender is dropped.
+/// The microphones that were switched off here, and which were the usual ones for each role before.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Blocked {
+    usual: [String; 3],
+    ids: Vec<String>,
+}
+const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
+impl Blocked {
+    /// It has to outlive this program, or nobody would know what to switch on again.
+    fn file() -> std::path::PathBuf {
+        crate::util::data_dir().join("microphones-off.txt")
+    }
+    fn parse(t: &str) -> Option<Blocked> {
+        let mut l = t.lines().map(str::to_string);
+        let usual = [l.next()?, l.next()?, l.next()?];
+        Some(Blocked { usual, ids: l.filter(|i| !i.is_empty()).collect() }).filter(|b| !b.ids.is_empty())
+    }
+    fn text(&self) -> String {
+        self.usual.iter().chain(&self.ids).map(|s| format!("{s}\n")).collect()
+    }
+    fn load() -> Option<Blocked> {
+        Blocked::parse(&std::fs::read_to_string(Blocked::file()).ok()?)
+    }
+    /// Switch these off too. `false` if one stays on.
+    fn add(&mut self, inputs: &[Device]) -> bool {
+        for d in inputs.iter().filter(|d| !self.ids.contains(&d.id)).collect::<Vec<_>>() {
+            self.ids.push(d.id.clone());
+        }
+        if let Err(e) = std::fs::write(Blocked::file(), self.text()) {
+            crate::log::warn(format!("the microphones stay on, for which they are could not be noted: {:?}", e.kind()));
+            return false;
+        }
+        // All of them are tried.
+        let failed = inputs.iter().filter(|d| !allow(&d.id, false)).count();
+        crate::log::info(format!("microphones turned off: {}, not possible: {failed}", inputs.len() - failed));
+        failed == 0
+    }
+    fn undo(&self) {
+        let failed = self.ids.iter().filter(|i| !allow(i, true)).count();
+        crate::log::info(format!("microphones turned on: {}, not possible: {failed}", self.ids.len() - failed));
+        // Meanwhile Windows may have settled for another one.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Ok(p) = policy() {
+            for (id, role) in self.usual.iter().zip(ROLES).filter(|u| !u.0.is_empty()) {
+                let _ = unsafe { p.SetDefaultEndpoint(PCWSTR(HSTRING::from(id).as_ptr()), role).ok() };
+            }
+        }
+        let _ = std::fs::remove_file(Blocked::file());
+    }
+}
+/// Before this program is removed: what it switched off works again.
+pub fn give_back() {
+    let (tx, rx) = channel();
+    crate::util::thread("microphones", move || {
+        if let Some(b) = Blocked::load() {
+            b.undo();
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+}
+
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -291,6 +396,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut hushed: Vec<String> = vec![];
         // They are to be silent, and so is one that is plugged in now.
         let mut hush = false;
+        let mut blocked = Blocked::load();
         // What the output can do, by its id. It takes a moment to find out.
         let mut able: Option<(String, Vec<Format>)> = None;
         let mut refused = false;
@@ -313,7 +419,23 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
-            let inputs = devices(&e, eCapture).unwrap_or_default();
+            let mut inputs = devices(&e, eCapture).unwrap_or_default();
+            let usual = |role| e.GetDefaultAudioEndpoint(eCapture, role).and_then(|d| d.GetId()).map(take).unwrap_or_default();
+            let mut stays = false;
+            match (&next, &mut blocked) {
+                (Cmd::BlockInputs(true), b) => stays = !b.get_or_insert_with(|| Blocked { usual: ROLES.map(usual), ids: vec![] }).add(&inputs),
+                (Cmd::BlockInputs(false), b) => {
+                    if let Some(b) = b.take() {
+                        b.undo();
+                    }
+                }
+                // One that is plugged in now. If one of ours is on, somebody wanted it back.
+                (_, Some(b)) if !inputs.is_empty() && !inputs.iter().any(|d| b.ids.contains(&d.id)) => stays = !b.add(&inputs),
+                _ => {}
+            }
+            if blocked.is_some() || matches!(next, Cmd::BlockInputs(_)) {
+                inputs = devices(&e, eCapture).unwrap_or_default();
+            }
             if !mics.iter().map(|m| &m.id).eq(inputs.iter().map(|d| &d.id)) {
                 for m in mics.drain(..) {
                     let _ = m.volume.UnregisterControlChangeNotify(&on_volume);
@@ -323,7 +445,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     let _ = volume.RegisterControlChangeNotify(&on_volume);
                     mics.push(Mic { id: d.id.clone(), volume });
                 }
-                if hush {
+                if hush || stays {
                     silence(&mics, &mut hushed);
                 }
             }
@@ -335,6 +457,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = m.volume.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
                     }
                 }
+                // Better than nothing.
+                Cmd::BlockInputs(true) if stays => silence(&mics, &mut hushed),
                 Cmd::MuteInputs(true) => {
                     silence(&mics, &mut hushed);
                 }
@@ -397,6 +521,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 _ => {}
             }
             let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), inputs, input: input(&e), refused, ..Default::default() };
+            now.input_off = blocked.is_some() && now.inputs.is_empty();
             now.input_muted = !mics.is_empty() && mics.iter().all(Mic::muted);
             // Whoever wakes one elsewhere means it.
             hush = now.input_muted || hush && mics.is_empty();
@@ -596,5 +721,12 @@ mod tests {
             assert_eq!(top, band, "{hz} Hz: {b:?}");
         }
         assert_eq!(bands(&vec![0.0; N], 0, 48000.0), [0.0; BANDS]);
+    }
+    #[test]
+    fn what_was_switched_off_is_remembered() {
+        let b = Blocked { usual: ["a".into(), String::new(), "b".into()], ids: vec!["a".into(), "b".into()] };
+        assert_eq!(Blocked::parse(&b.text()), Some(b));
+        assert_eq!(Blocked::parse(""), None);
+        assert_eq!(Blocked::parse("a\n\n\n"), None, "nothing is off");
     }
 }

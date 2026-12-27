@@ -36,6 +36,8 @@ pub mod g {
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
+    pub const UP: char = '\u{E70E}';
+    pub const LAYERS: char = '\u{E81E}';
     pub const DOWN: char = '\u{E70D}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
@@ -193,6 +195,8 @@ pub struct Ctx {
     pub apps: usize,
     /// How many parts of the system island fit.
     pub metrics: usize,
+    /// How many of the islands that are to show all their details have room for it, counted from the pill.
+    pub expanded: usize,
     /// The bar is full: islands leave out what their icons say too.
     pub tight: bool,
     pub monitor: isize,

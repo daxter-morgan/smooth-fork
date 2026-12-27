@@ -124,7 +124,7 @@ fn system(ui: &mut Ui, mut a: Rect, m: Metric) {
     let s = &st.stats;
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
-    ui.icon_button(h.cut_right(26.0).center(30.0, 30.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
+    ui.icon_button(h.cut_right(26.0).center(30.0, 30.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Islands)));
     h.cut_right(8.0);
     let right = match m {
         Metric::Memory => format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)),
@@ -296,7 +296,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
-fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
+pub fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
     use smooth_core::feeds::Sky::*;
     match s {
         Clear => tr("Clear"),

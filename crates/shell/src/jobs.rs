@@ -31,7 +31,7 @@ pub enum Msg {
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
-    Camera(os::privacy::Switched),
+    Camera(os::camera::Switched),
     Display(os::display::Display),
     /// Whether a video is playing.
     Watching(bool),

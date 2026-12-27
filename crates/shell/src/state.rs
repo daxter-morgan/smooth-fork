@@ -55,16 +55,7 @@ pub enum What {
     Welcome(u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Av {
-    Output,
-    Input,
-    Camera,
-    Screens,
-}
-impl Av {
-    pub const ALL: [Av; 4] = [Av::Output, Av::Input, Av::Camera, Av::Screens];
-}
+pub use smooth_core::config::Av;
 
 /// What to do with a check of the wellness island.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +64,8 @@ pub enum Do {
     Flip,
     /// Less often, or more often.
     Step(bool),
+    /// Earlier among them, or later.
+    Move(bool),
     Delete,
 }
 /// What to do with the journal. Numbers are those of voice notes.
@@ -214,6 +207,7 @@ pub enum Page {
     General,
     Look,
     Bar,
+    Islands,
     Home,
     Search,
     Alerts,
@@ -225,7 +219,8 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Services, Page::Privacy, Page::About];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Services, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,6 +404,8 @@ pub enum Act {
     Output(String),
     Input(String),
     MuteInputs(bool),
+    /// Switch the microphones off for every program, or on again.
+    BlockInputs(bool),
     Format(os::audio::Format),
     /// Show the pinned apps, or only those that are open.
     FoldPins,
@@ -514,6 +511,7 @@ impl Act {
             Act::Output(..) => "Output",
             Act::Input(..) => "Input",
             Act::MuteInputs(..) => "MuteInputs",
+            Act::BlockInputs(..) => "BlockInputs",
             Act::Format(..) => "Format",
             Act::FoldPins => "FoldPins",
             Act::Camera(..) => "Camera",
@@ -702,7 +700,7 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
-    pub camera: os::privacy::Camera,
+    pub camera: os::camera::Camera,
     /// Windows is asking whether they may be switched.
     pub camera_asked: bool,
     pub display: os::display::Display,

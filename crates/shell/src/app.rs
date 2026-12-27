@@ -943,8 +943,12 @@ impl App {
             Msg::Camera(how) => {
                 st.camera_asked = false;
                 self.look_for_camera();
-                if how == os::privacy::Switched::Held {
-                    self.say(tr("The camera could not be switched"), tr("Close the programs that use it, or restart the PC."));
+                if let os::camera::Switched::Held(who) = how {
+                    let why = match who.as_str() {
+                        "" => tr("Close the programs that use it, or restart the PC.").to_string(),
+                        w => tr("{} is using it. Close it and try again.").replace("{}", w),
+                    };
+                    self.say(tr("The camera could not be switched"), &why);
                 }
             }
             Msg::Display(d) => {
@@ -1763,7 +1767,7 @@ impl App {
         }
     }
     fn look_for_camera(&mut self) {
-        let there = os::privacy::camera();
+        let there = os::camera::state();
         if there != self.st.camera {
             self.st.camera = there;
             self.dirty |= topic::PRIVACY;

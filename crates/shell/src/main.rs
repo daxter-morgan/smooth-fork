@@ -70,6 +70,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        smooth_platform::camera::OPTION => std::process::exit(smooth_platform::camera::helper(&args[1..]) as i32),
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         taskbar::PLACE => taskbar::place(&args[1..]),

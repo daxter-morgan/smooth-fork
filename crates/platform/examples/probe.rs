@@ -12,6 +12,10 @@ fn wait(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 fn main() {
+    // Started by the task of `task`.
+    if std::env::args().nth(1).is_some_and(|a| a == "--count") {
+        std::process::exit(40 + std::env::args().nth(2).map_or(0, |r| r.split('|').count() as i32));
+    }
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
@@ -63,21 +67,55 @@ fn main() {
                 wait(700);
                 audio::stop_listening();
             }
-            // Mutes every microphone for a second, unless they are muted already, and wakes them again.
+            // Whether a task passes on its request and gives back a result. Without any rights, and gone afterwards.
+            "task" => {
+                let name = "Smooth probe";
+                errand::register(name, &std::env::current_exe().unwrap(), "--count", false).unwrap();
+                for (r, n) in [("x|y|z|w", 44), (r"off|12,34|USB\VID_1&PID_2\8&3&0", 43), ("on|", 42), ("a b", 41)] {
+                    let t = std::time::Instant::now();
+                    println!("{r}: {:?}, should be {n}, {:?}", errand::run(name, r), t.elapsed());
+                }
+                errand::forget(name).unwrap();
+                println!("afterwards: {:?}; settled: {}", errand::run(name, "x"), errand::settled("Smooth camera"));
+                return;
+            }
+            // Switches one microphone off and on by its name, unless somebody listens to it: `probe allow Steam`.
+            "allow" => {
+                let name = std::env::args().nth(2).expect("part of a name");
+                let look = || audio::inputs_in_detail().into_iter().find(|m| m.1.contains(&name));
+                let m = look().expect("no such microphone");
+                assert!(m.4.is_empty(), "it is in use");
+                println!("off: {}", audio::allow(&m.0, false));
+                wait(400);
+                println!("still there: {}", look().is_some());
+                println!("on: {}", audio::allow(&m.0, true));
+                wait(400);
+                println!("back: {:?}", look());
+                return;
+            }
+            "listeners" => audio::inputs_in_detail().iter().for_each(|m| println!("{m:?}")),
+            // Mutes every microphone for some seconds, unless they are muted or in use, and tells of every change until they are awake.
             "mute" => {
                 let (say, hear) = std::sync::mpsc::channel();
                 let tx = audio::start(std::sync::Arc::new(move |s: audio::Sound| {
                     let _ = say.send(s.input_muted);
                 }));
-                let long = std::time::Duration::from_secs(2);
-                if hear.recv_timeout(long) == Ok(false) {
+                let tell = |s| {
+                    let (from, long) = (Instant::now(), std::time::Duration::from_secs(s));
+                    while let Some(left) = long.checked_sub(from.elapsed()) {
+                        if let Ok(m) = hear.recv_timeout(left) {
+                            println!("{:>5} ms muted: {m}", from.elapsed().as_millis());
+                        }
+                    }
+                };
+                if hear.recv_timeout(std::time::Duration::from_secs(2)) == Ok(false) && audio::listeners().is_empty() {
                     let _ = tx.send(audio::Cmd::MuteInputs(true));
-                    println!("muted: {:?}", hear.recv_timeout(long));
-                    wait(1000);
+                    tell(6);
+                    println!("awake again");
                     let _ = tx.send(audio::Cmd::MuteInputs(false));
-                    println!("still muted: {:?}", hear.recv_timeout(long));
+                    tell(2);
                 } else {
-                    println!("muted already, left alone");
+                    println!("muted already or in use, left alone");
                 }
             }
             "display" => {
@@ -273,7 +311,7 @@ fn main() {
             "privacy" => {
                 privacy::watch(show("in use"));
                 wait(200);
-                println!("cameras: {:?}", privacy::camera());
+                println!("cameras: {:?}, last refusal {:?}", camera::state(), camera::latest(86_400_000));
             }
             _ => println!("unknown"),
         }

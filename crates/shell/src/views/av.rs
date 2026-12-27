@@ -8,8 +8,8 @@ use smooth_compose::painter::Shared;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_platform::audio::closest;
+use smooth_platform::camera::Camera;
 use smooth_platform::display::Layout;
-use smooth_platform::privacy::Camera;
 
 const W: f32 = 400.0;
 
@@ -21,15 +21,16 @@ pub fn name(p: Av) -> &'static str {
         Av::Screens => tr("Screens"),
     }
 }
-/// The parts there is something to say about.
+/// The parts there is something to say about: first those on the bar, in their order.
 pub fn parts(st: &State) -> Vec<Av> {
     let there = |p: &Av| match p {
         Av::Output => true,
-        Av::Input => !st.sound.inputs.is_empty(),
+        Av::Input => !st.sound.inputs.is_empty() || st.sound.input_off,
         Av::Camera => st.camera != Camera::None,
         Av::Screens => !st.display.outputs.is_empty(),
     };
-    Av::ALL.into_iter().filter(there).collect()
+    let shown = &st.cfg.bar.av;
+    shown.iter().copied().chain(Av::ALL.into_iter().filter(|p| !shown.contains(p))).filter(there).collect()
 }
 pub fn glyph(st: &State, p: Av) -> char {
     match p {
@@ -43,7 +44,7 @@ pub fn glyph(st: &State, p: Av) -> char {
 /// It gives nothing away.
 pub fn shut(st: &State, p: Av) -> bool {
     match p {
-        Av::Input => st.sound.input_muted,
+        Av::Input => st.sound.input_muted || st.sound.input_off,
         Av::Camera => st.camera == Camera::Off,
         _ => false,
     }
@@ -64,6 +65,7 @@ pub fn state(st: &State, p: Av) -> String {
         Av::Output if st.sound.muted => tr("Muted").into(),
         Av::Output => percent(st.sound.volume),
         Av::Camera if st.camera == Camera::Off => tr("Off").into(),
+        Av::Input if st.sound.input_off => tr("Off").into(),
         Av::Input if st.sound.input_muted => tr("Muted").into(),
         Av::Input | Av::Camera if used(st, p) => tr("In use").into(),
         Av::Input | Av::Camera => tr("On").into(),
@@ -73,7 +75,9 @@ pub fn state(st: &State, p: Av) -> String {
 /// What a click on the bar does, and how to say so. The microphone and the camera are one click away; the rest needs a choice.
 pub fn press(st: &State, p: Av) -> (&'static str, Act) {
     match p {
-        Av::Input => (if st.sound.input_muted { tr("Unmute the microphone") } else { tr("Mute the microphone") }, Act::MuteInputs(!st.sound.input_muted)),
+        Av::Input if st.sound.input_off => (tr("Turn on the microphone"), Act::BlockInputs(false)),
+        Av::Input if st.sound.input_muted => (tr("Unmute the microphone"), Act::MuteInputs(false)),
+        Av::Input => (tr("Turn off the microphone"), Act::BlockInputs(true)),
         Av::Camera => {
             let off = st.camera == Camera::Off;
             (if off { tr("Turn on the camera") } else { tr("Turn off the camera") }, Act::Camera(off))
@@ -133,18 +137,24 @@ fn rows(st: &State, p: Av) -> Vec<Row> {
             v.push(Row::Buttons(vec![(tr("Sound settings"), Kind::Normal, Act::Url("ms-settings:sound".into()))]));
         }
         Av::Input => {
-            v.push(Row::Switch(tr("Mute"), tr("Silences every microphone, whichever a program uses").into(), s.input_muted, Act::MuteInputs(!s.input_muted)));
-            who(st, p, &mut v);
-            v.push(head(tr("Volume")));
-            v.push(Row::Volume(s.input_volume, g::MIC, tr("Microphone volume"), Slide::Input, s.input_muted, Act::MuteInputs(!s.input_muted)));
-            v.push(head(tr("Listen with")));
+            v.push(Row::Switch(tr("Turn off for all programs"), tr("No program can listen, also after a restart.").into(), s.input_off, Act::BlockInputs(!s.input_off)));
+            if s.input_off {
+                v.push(Row::Note(tr("One that you plug in now is turned off too.").into(), false));
+            } else {
+                who(st, p, &mut v);
+                v.push(head(tr("Volume")));
+                v.push(Row::Volume(s.input_volume, g::MIC, tr("Microphone volume"), Slide::Input, s.input_muted, Act::MuteInputs(!s.input_muted)));
+                v.push(Row::Note(tr("Some microphones take no notice when they are muted. Turning them off always works.").into(), false));
+                v.push(head(tr("Listen with")));
+            }
             v.extend(s.inputs.iter().map(|d| Row::Choice(d.name.clone(), d.id == s.input, Act::Input(d.id.clone()))));
             v.push(Row::Buttons(vec![(tr("Microphone privacy"), Kind::Normal, Act::Url("ms-settings:privacy-microphone".into()))]));
         }
         Av::Camera => {
             let off = st.camera == Camera::Off;
-            v.push(Row::Switch(tr("Turn off for all programs"), tr("Stays off after a restart. Windows asks for permission.").into(), off, Act::Camera(off)));
+            v.push(Row::Switch(tr("Turn off for all programs"), tr("Stays off after a restart. Windows asks for permission once.").into(), off, Act::Camera(off)));
             who(st, p, &mut v);
+            v.push(Row::Note(tr("A helper in the background that holds on to the camera is ended. Programs with a window are left alone.").into(), false));
             v.push(Row::Note(tr("Which camera is used is chosen in each program; Windows has no common choice.").into(), false));
             v.push(Row::Buttons(vec![
                 (tr("Camera settings"), Kind::Normal, Act::Url("ms-settings:camera".into())),

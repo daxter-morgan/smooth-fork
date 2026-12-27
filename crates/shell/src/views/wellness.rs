@@ -21,7 +21,7 @@ pub fn glyph(k: &Kind) -> char {
         Kind::Own(_) => g::TIMER,
     }
 }
-fn name(k: &Kind) -> &str {
+pub fn name(k: &Kind) -> &str {
     match k {
         Kind::Sit => tr("Sitting"),
         Kind::Water => tr("Water"),

@@ -1,5 +1,5 @@
 //! Settings. Each page is a list of rows; every change applies at once.
-use super::bar::{limit, metric_name, utc};
+use super::bar::{limit, metric_name, utc, views};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
@@ -22,6 +22,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::Islands => (g::LAYERS, tr("Islands")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
@@ -125,6 +126,22 @@ impl List<'_, '_, '_> {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
+    /// A switch with arrows that move it among the others.
+    fn part(&mut self, title: &str, sub: &str, on: bool, flip: Act, earlier: Option<Act>, later: Option<Act>) {
+        let Some(mut q) = self.row(title, sub, 118.0) else { return };
+        self.ui.toggle(q.cut_right(44.0).center(44.0, 30.0), 1.0, 12.0, on, title, flip);
+        q.cut_right(8.0);
+        for (glyph, l, act) in [(g::DOWN, tr("Later"), later), (g::UP, tr("Earlier"), earlier)] {
+            let r = q.cut_right(30.0).center(28.0, 28.0);
+            match act {
+                Some(a) => {
+                    let s = self.ui.icon_button(r, glyph, l, a);
+                    (s.detail, s.tip) = (title.into(), Some(l.into()));
+                }
+                None => self.ui.p.icon(glyph, r, 15.0, self.ui.c.track),
+            }
+        }
+    }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         let w = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
@@ -193,6 +210,23 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
+/// The parts of an island: those of `list` in their order, then those of `all` that are not in it.
+fn parts<T: Copy + PartialEq + 'static>(
+    l: &mut List,
+    list: &[T],
+    all: &[T],
+    name: impl Fn(T) -> (&'static str, &'static str),
+    on: impl Fn(T) -> bool,
+    flip: fn(&mut Config, T),
+    order: fn(&mut Config) -> &mut Vec<T>,
+) {
+    for (i, p) in list.iter().chain(all.iter().filter(|p| !list.contains(p))).copied().enumerate() {
+        let to = |yes: bool, earlier| yes.then(|| Act::Set(Rc::new(move |c: &mut Config| shift(order(c), &p, earlier))));
+        let (title, sub) = name(p);
+        l.part(title, sub, on(p), Act::Set(Rc::new(move |c| flip(c, p))), to(i > 0 && i < list.len(), true), to(i + 1 < list.len(), false));
+    }
+}
+
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -246,18 +280,90 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            l.section(tr("Islands"));
+            l.note(tr("Drag islands along the bar to arrange them."));
+            l.button(tr("What they show"), tr("Their size, their parts and the order of these"), tr("Islands"), Act::Open(What::Settings(Page::Islands)));
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !i.service()) {
+                let on = cfg.bar.order.contains(&i);
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.flip(i))));
+            }
+            l.button(tr("Cameras, Twitch, YouTube and VPN"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
+            l.section(tr("Apps"));
+            l.switch(tr("Hide the pinned apps"), tr("Until you press the arrow next to the open ones"), cfg.bar.fold_pins, Act::FoldPins);
+            l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+            l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
+            for id in &cfg.bar.hidden_apps {
+                let k = id.clone();
+                l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
+            }
+        }
+        Page::Islands => {
+            l.section(tr("How much they show"));
+            l.note(tr("Minimized: only the icon; point at it to read the rest. Expanded: all details, while the bar has room for them."));
+            for i in cfg.bar.order.iter().copied().filter(|i| !views(*i).is_empty()) {
+                let now = cfg.bar.view(i);
+                // An island without details has nothing to expand.
+                let now = if views(i).contains(&now) { now } else { View::Standard };
+                let items: Vec<Pick> = views(i)
+                    .iter()
+                    .map(|v| {
+                        let v = *v;
+                        let name = match v {
+                            View::Minimal => tr("Minimized"),
+                            View::Standard => tr("Standard"),
+                            View::Expanded => tr("Expanded"),
+                        };
+                        (name, v == now, Rc::new(move |c: &mut Config| c.bar.set_view(i, v)) as Change)
+                    })
+                    .collect();
+                l.pick(island_name(i), "", &items);
+            }
+            l.section(tr("In the clock and status"));
+            parts(
+                l,
+                &cfg.bar.status,
+                &StatusPart::ALL,
+                |p| match p {
+                    StatusPart::Weather => (tr("Weather"), ""),
+                    StatusPart::Quick => (tr("Quick settings"), ""),
+                    StatusPart::Clock => (tr("Clock"), ""),
+                },
+                |p| cfg.bar.status.contains(&p),
+                |c, p| c.bar.flip_status(p),
+                |c| &mut c.bar.status,
+            );
             if cfg.bar.order.contains(&Island::System) {
                 l.section(tr("In the system monitor"));
-                for m in Metric::ALL {
-                    l.switch(metric_name(m), "", cfg.bar.metrics.contains(&m), Act::Set(Rc::new(move |c| c.bar.flip_metric(m))));
+                parts(l, &cfg.bar.metrics, &Metric::ALL, |m| (metric_name(m), ""), |m| cfg.bar.metrics.contains(&m), |c, m| c.bar.flip_metric(m), |c| &mut c.bar.metrics);
+            }
+            if cfg.bar.order.contains(&Island::Av) {
+                l.section(tr("In audio and video"));
+                parts(l, &cfg.bar.av, &Av::ALL, |p| (super::av::name(p), ""), |p| cfg.bar.av.contains(&p), |c, p| c.bar.flip_av(p), |c| &mut c.bar.av);
+            }
+            if cfg.bar.order.contains(&Island::Wellness) {
+                l.section(tr("In wellness"));
+                let n = st.well.checks.len();
+                for (i, k) in st.well.checks.iter().enumerate() {
+                    let to = |yes: bool, earlier| yes.then_some(Act::Check(i, Do::Move(earlier)));
+                    l.part(super::wellness::name(&k.kind), "", k.on, Act::Check(i, Do::Flip), to(i > 0, true), to(i + 1 < n, false));
                 }
             }
             if cfg.bar.order.contains(&Island::Journal) {
                 l.section(tr("In the journal"));
-                l.toggle(tr("Word of the day"), "", cfg.journal.word, |c| c.journal.word ^= true);
-                l.toggle(tr("Sun and seasons"), tr("Its sign of the zodiac, and the next equinox or solstice"), cfg.journal.sun, |c| c.journal.sun ^= true);
-                l.toggle(tr("Phase of the moon"), "", cfg.journal.moon, |c| c.journal.moon ^= true);
-                l.toggle(tr("Tarot card"), tr("One drawn at random for each day"), cfg.journal.tarot, |c| c.journal.tarot ^= true);
+                parts(
+                    l,
+                    &cfg.journal.order,
+                    &[],
+                    |p| match p {
+                        Psyche::Word => (tr("Word of the day"), ""),
+                        Psyche::Tarot => (tr("Tarot card"), tr("One drawn at random for each day")),
+                        Psyche::Sun => (tr("Sun and seasons"), tr("Its sign of the zodiac, and the next equinox or solstice")),
+                        Psyche::Moon => (tr("Phase of the moon"), ""),
+                    },
+                    |p| cfg.journal.has(p),
+                    |c, p| c.journal.flip(p),
+                    |c| &mut c.journal.order,
+                );
                 if cfg.journal.tarot {
                     l.field(
                         tr("Deck of cards"),
@@ -278,21 +384,6 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
                 l.field(tr("Folder"), tr("Entries stay where they were written"), Field::Folder, &crate::journal::usual().to_string_lossy());
-            }
-            l.section(tr("Islands"));
-            l.note(tr("Drag islands along the bar to arrange them."));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !i.service()) {
-                let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.flip(i))));
-            }
-            l.button(tr("Cameras, Twitch, YouTube and VPN"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
-            l.section(tr("Apps"));
-            l.switch(tr("Hide the pinned apps"), tr("Until you press the arrow next to the open ones"), cfg.bar.fold_pins, Act::FoldPins);
-            l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
-            l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
-            for id in &cfg.bar.hidden_apps {
-                let k = id.clone();
-                l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
             }
         }
         Page::Home => {

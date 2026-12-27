@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island, Metric};
+use smooth_core::config::{Agents, Config, Island, Metric, View};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -125,6 +125,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.marks.all.clear();
             What::Widget(Island::Bookmarks)
         }
+        "islands-parts" => {
+            st.cfg.bar.order = vec![Island::System, Island::Status, Island::Pill, Island::Apps];
+            What::Settings(Page::Islands)
+        }
+        "expanded-1" | "expanded-2" | "expanded-3" | "expanded-4" => {
+            let few: &[Island] = match name.as_bytes()[9] {
+                b'1' => &[Island::System, Island::Status],
+                b'2' => &[Island::Av, Island::Events, Island::Journal],
+                b'3' => &[Island::Wellness, Island::Language, Island::Calm],
+                _ => &[Island::Github, Island::ScreenTime, Island::Twitch, Island::Youtube, Island::Vpn, Island::Ai],
+            };
+            st.tasks.clear();
+            Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, View::Expanded));
+            st.cfg.bar.order = [few, &[Island::Pill, Island::Apps]].concat();
+            return Some(vec![]);
+        }
+        "bar-minimal" => {
+            Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, View::Minimal));
+            return Some(vec![]);
+        }
+        "bar-expanded" => {
+            Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, View::Expanded));
+            st.cfg.bar.order.retain(|i| matches!(i, Island::Status | Island::Pill | Island::Apps | Island::System | Island::Av | Island::Events | Island::Journal));
+            return Some(vec![]);
+        }
         "bar-services" => {
             st.cfg.bar.order = vec![Island::Cameras, Island::Twitch, Island::Youtube, Island::Vpn, Island::Status, Island::Pill, Island::Apps];
             return Some(vec![]);
@@ -168,7 +193,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar-shut" => {
-            (st.sound.input_muted, st.camera) = (true, os::privacy::Camera::Off);
+            (st.sound.input_off, st.camera) = (true, os::camera::Camera::Off);
             return Some(vec![]);
         }
         "home" => What::Home,
@@ -258,7 +283,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             Some(("av", p)) => {
                 match p {
-                    "blocked" => (st.sound.input_muted, st.camera) = (true, os::privacy::Camera::Off),
+                    "blocked" => {
+                        st.sound.inputs.clear();
+                        (st.sound.input_off, st.camera) = (true, os::camera::Camera::Off);
+                    }
                     "screens" => st.display.trial = Some("1".into()),
                     _ => {}
                 }
@@ -366,7 +394,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, metrics: 4, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { apps: 10, metrics: 4, expanded: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -504,7 +532,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, metrics: 4, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, metrics: 4, expanded: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
@@ -669,12 +697,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         input: "m".into(),
         input_volume: 0.8,
         input_muted: false,
+        input_off: false,
         format: Some(format(48_000, 24)),
         formats: [44_100, 48_000, 96_000, 192_000].into_iter().flat_map(|r| [format(r, 16), format(r, 24)]).collect(),
         refused: false,
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
-    st.camera = os::privacy::Camera::On;
+    st.camera = os::camera::Camera::On;
     st.in_use.microphone = vec![r"C:\Windows\notepad.exe".into()];
     let screen = |id: &str, name: &str, w, h, rates: &[u32]| os::display::Output { id: id.into(), name: name.into(), w, h, rate: rates[0], rates: rates.to_vec() };
     st.display = os::display::Display {

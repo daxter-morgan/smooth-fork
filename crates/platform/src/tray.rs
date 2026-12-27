@@ -26,6 +26,12 @@ pub struct Icon {
 }
 
 impl Icon {
+    /// The program it belongs to.
+    pub fn pid(&self) -> u32 {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd(self.hwnd), Some(&mut pid)) };
+        pid
+    }
     /// Volume, network, battery and notifications, which Windows itself puts there.
     pub fn of_windows(&self) -> bool {
         (0x7820_AE73..=0x7820_AE76).contains(&(self.guid as u32))
