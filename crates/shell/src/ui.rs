@@ -73,6 +73,7 @@ pub mod g {
     pub const LANGUAGE: char = '\u{F2B7}';
     pub const HEART: char = '\u{EB51}';
     pub const DROP: char = '\u{EB42}';
+    pub const BOX: char = '\u{E7B8}';
     pub const STAR: char = '\u{E734}';
     pub const LIVE: char = '\u{E93E}';
     pub const VIDEO: char = '\u{E714}';
@@ -173,6 +174,7 @@ pub struct Out {
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
+    pub wheel: Option<Wheel>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
@@ -186,6 +188,18 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+}
+
+/// A wheel of fortune.
+#[derive(Clone, PartialEq)]
+pub struct Wheel {
+    pub r: Rect,
+    pub names: Vec<String>,
+    pub won: Option<usize>,
+    /// Where it stands, or will once it has stopped. Clockwise, in degrees.
+    pub angle: f32,
+    /// Since when it turns, for how long, and from where.
+    pub spin: Option<(std::time::Instant, std::time::Duration, f32)>,
 }
 
 /// What depends on the screen the view is on.

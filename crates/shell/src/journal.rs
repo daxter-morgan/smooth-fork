@@ -28,10 +28,31 @@ pub struct Said {
     pub text: Result<String, String>,
 }
 
-/// Not under Documents: that is often in OneDrive, and nobody was asked.
+fn home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").filter(|_| std::env::var_os("SMOOTH_HOME").is_none()).map(PathBuf::from)
+}
 pub fn usual() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").filter(|_| std::env::var_os("SMOOTH_HOME").is_none());
-    home.map_or_else(|| util::data_dir().join("journal"), |h| PathBuf::from(h).join("Smooth Journal"))
+    home().map_or_else(|| util::data_dir().join("journal"), |h| util::documents().unwrap_or(h).join("Smooth Journal"))
+}
+/// Whether what is written there goes to OneDrive too.
+pub fn in_cloud(dir: &Path) -> bool {
+    dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("OneDrive"))
+}
+/// Bring entries of older versions to where they are looked for now: a folder for each day, in Documents.
+fn move_in(st: &State) {
+    let dir = folder(st);
+    // It used to be next to Documents.
+    let old = home().map(|h| h.join("Smooth Journal")).filter(|o| st.cfg.journal.folder.is_empty() && *o != dir);
+    for from in old.iter().chain([&dir]) {
+        let (moved, left) = journal::gather(from, &dir, *from == dir);
+        if moved + left > 0 {
+            log::info(format!("files of the journal moved into the folders of their days: {moved}, left where they were: {left}"));
+        }
+    }
+    // Only if it is empty.
+    if let Some(o) = old {
+        let _ = std::fs::remove_dir(o);
+    }
 }
 pub fn folder(st: &State) -> PathBuf {
     match st.cfg.journal.folder.as_str() {
@@ -43,7 +64,7 @@ pub fn folder(st: &State) -> PathBuf {
 pub static CARDS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cards.rs"));
 /// Where the user's own cards are looked for, unless the settings say otherwise.
 pub fn usual_deck() -> PathBuf {
-    usual().with_file_name(if std::env::var_os("SMOOTH_HOME").is_none() { "Smooth Tarot" } else { "tarot" })
+    home().map_or_else(|| util::data_dir().join("tarot"), |h| h.join("Smooth Tarot"))
 }
 fn deck(st: &State) -> PathBuf {
     match st.cfg.journal.deck.as_str() {
@@ -73,6 +94,16 @@ pub fn card(st: &State) -> Option<Card> {
     };
     Some(Card { key, name: psyche::card_name(file) })
 }
+/// So many different cards, from the deck the card of the day comes from.
+pub fn pull(st: &State, n: usize, next: &mut impl FnMut() -> u32) -> Vec<Card> {
+    let dir = deck(st);
+    let own = cards(&dir);
+    if own.is_empty() {
+        return smooth_core::chance::draw(CARDS.len(), n, next).into_iter().map(|i| CARDS[i].0).map(|f| Card { key: format!("{}{f}", crate::icons::DECK), name: psyche::card_name(f) }).collect();
+    }
+    let all = smooth_core::chance::draw(own.len(), n, next).into_iter().map(|i| &own[i]);
+    all.map(|f| Card { key: format!("{}{}", crate::icons::CARD, dir.join(f).display()), name: psyche::card_name(f) }).collect()
+}
 /// Show the user a folder with cards to replace. The first time it gets those of Smooth.
 fn open_deck(dir: PathBuf) {
     util::thread("deck", move || {
@@ -99,6 +130,10 @@ impl App {
     pub fn open_journal(&mut self, day: Date) {
         if !self.save_journal() {
             return;
+        }
+        // What is being recorded is held by the recorder.
+        if self.tape.is_none() {
+            move_in(&self.st);
         }
         let busy = self.tape.as_ref().map(|t| t.file.clone());
         let j = &mut self.st.journal;
@@ -197,7 +232,7 @@ impl App {
                 let Some(file) = self.st.journal.entry.voices.get(i).map(|v| v.file.clone()) else { return };
                 let on = self.st.journal.playing.take().is_some_and(|p| p.0 == file);
                 voice::play(None);
-                let path = folder(&self.st).join(&file);
+                let path = journal::recording_path(&folder(&self.st), &file);
                 if !on && voice::play(Some(&path)) {
                     let long = Duration::from_secs(voice::length(&path) as u64 + 1);
                     self.st.journal.playing = Some((file, Instant::now() + long));
@@ -218,7 +253,7 @@ impl App {
                 // Windows cannot move what is playing.
                 voice::play(None);
                 self.st.journal.playing = None;
-                let path = folder(&self.st).join(&file);
+                let path = journal::recording_path(&folder(&self.st), &file);
                 if path.exists() && !files::recycle(&path) {
                     self.st.journal.error = Some(tr("The recording cannot be deleted").into());
                 } else {
@@ -253,7 +288,8 @@ impl App {
         self.st.journal.error = None;
         let (level, done) = (self.link.post(Msg::Loudness), self.link.post(Msg::Recorded));
         util::thread("voice note", move || {
-            let end = std::fs::create_dir_all(&dir).and_then(|_| voice::record(&dir.join(&file), &stop, |v| level(v)));
+            let path = journal::recording_path(&dir, &file);
+            let end = std::fs::create_dir_all(path.parent().unwrap_or(&dir)).and_then(|_| voice::record(&path, &stop, |v| level(v)));
             done(end.map_err(|e| e.to_string()));
         });
         self.dirty |= topic::JOURNAL;
@@ -273,7 +309,7 @@ impl App {
         self.st.journal.recording = None;
         self.dirty |= topic::JOURNAL;
         let Some(t) = self.tape.take() else { return };
-        let path = t.dir.join(&t.file);
+        let path = journal::recording_path(&t.dir, &t.file);
         if let Err(e) = end {
             log::error(format!("a voice note was not recorded: {e}"));
             // Only an empty one of our own is thrown away.
@@ -328,7 +364,7 @@ impl App {
         self.dirty |= topic::JOURNAL;
         let post = self.link.post(Msg::Said);
         util::thread("transcription", move || {
-            let path = dir.join(&file);
+            let path = journal::recording_path(&dir, &file);
             let better = whisper::ready().then(|| whisper::transcribe(&path).inspect_err(|e| log::error(format!("Whisper did not write down a voice note: {e}"))));
             let text = if let Some(Ok(t)) = better {
                 Ok(t)

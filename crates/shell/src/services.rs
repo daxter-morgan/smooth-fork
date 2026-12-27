@@ -1,4 +1,5 @@
-//! Behind the islands of services: asks Twitch and YouTube what is new, listens to the VPN, opens the cameras.
+//! Behind the islands of services: asks Twitch and YouTube what is new, listens to the VPN and to Docker, opens the
+//! cameras.
 //! Each works only while its island is on the bar.
 use crate::app::{App, Tick};
 use crate::jobs::{Link, Msg};
@@ -6,11 +7,12 @@ use crate::keep;
 use crate::state::*;
 use crate::views::topic;
 use smooth_core::config::{Edge, Island};
+use smooth_core::docker::{Engine, No, Order};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::search::encode;
 use smooth_core::services::*;
-use smooth_platform::{log, util, vpn, web, webview};
+use smooth_platform::{docker, log, util, vpn, web, webview};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -36,6 +38,7 @@ pub struct Desk {
     /// Who was live at the last look; nobody is told about those of the first.
     seen: Option<HashSet<String>>,
     vpn: Option<vpn::Watch>,
+    docker: Option<docker::Watch>,
     tubing: bool,
     /// Where it comes from, what it is called, the rest, and since when it waits.
     untold: Vec<(Island, String, String, Instant)>,
@@ -217,6 +220,10 @@ impl App {
             self.st.vpn = Default::default();
             self.desk.vpn = self.on_bar(Island::Vpn).then(|| vpn::watch(self.link.post(Msg::Vpn)));
         }
+        if self.on_bar(Island::Docker) != self.desk.docker.is_some() {
+            self.st.docker = Default::default();
+            self.desk.docker = self.on_bar(Island::Docker).then(|| docker::watch(self.link.post(Msg::Docker)));
+        }
         if self.on_bar(Island::Twitch) && !self.waiting(Tick::Twitch) {
             if self.desk.login.access.is_empty() {
                 self.desk.login = keep::here().load(TWITCH);
@@ -247,6 +254,8 @@ impl App {
                 }
             }
             Serve::Camera(i) => self.camera(i),
+            Serve::Dock(key, o) => self.dock(key, o),
+            Serve::DockerWindow => self.docker_window(),
         }
         self.dirty |= topic::SERVICES;
     }
@@ -442,6 +451,67 @@ impl App {
         if let Err(e) = r {
             self.say_from(tr("ExpressVPN did not answer"), &e, Island::Vpn);
             self.st.vpn_error = if e.is_empty() { tr("ExpressVPN did not answer").into() } else { e };
+        }
+        self.dirty |= topic::SERVICES;
+    }
+
+    // Docker.
+
+    /// How long ago something began is only told when it is asked for.
+    pub fn open_docker(&mut self) {
+        self.st.docker.error.clear();
+        self.st.docker.sure = None;
+        let post = self.link.post(Msg::Docker);
+        util::thread("docker look", move || post(docker::look()));
+    }
+    pub fn docker_said(&mut self, e: Engine) {
+        if !self.on_bar(Island::Docker) {
+            return;
+        }
+        let d = &mut self.st.docker;
+        if matches!(e, Engine::Ready(_)) {
+            d.waking = None;
+        }
+        if d.engine != e {
+            d.engine = e;
+            self.dirty |= topic::SERVICES;
+        }
+    }
+    fn docker_window(&mut self) {
+        if !docker::open() {
+            return self.say(tr("Docker Desktop is not on this computer"), "");
+        }
+        if self.st.docker.engine == Engine::Asleep {
+            self.st.docker.waking = Some(Instant::now());
+        }
+    }
+    fn dock(&mut self, key: u64, o: Order) {
+        let d = &mut self.st.docker;
+        let Some(id) = d.engine.all().iter().find(|c| c.key() == key).map(|c| c.id.clone()) else { return };
+        let sure = d.sure.take().is_some_and(|s| s == id);
+        if !d.busy.insert(id.clone()) {
+            return;
+        }
+        d.error.clear();
+        let link = self.link.clone();
+        util::thread("docker order", move || {
+            let r = docker::carry_out(&id, o, sure);
+            link.send(Msg::Docked(id, r));
+        });
+    }
+    pub fn docked(&mut self, id: &str, r: Result<(), No>) {
+        let d = &mut self.st.docker;
+        d.busy.remove(id);
+        match r {
+            Ok(()) => {}
+            Err(No::Vanishes) => d.sure = Some(id.into()),
+            Err(No::Said(e)) => {
+                d.error = if e.is_empty() { tr("Docker did not answer").into() } else { e };
+                let e = d.error.clone();
+                if self.panel() != Some(&What::Widget(Island::Docker)) {
+                    self.say_from("Docker", &e, Island::Docker);
+                }
+            }
         }
         self.dirty |= topic::SERVICES;
     }

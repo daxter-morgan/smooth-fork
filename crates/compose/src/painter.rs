@@ -287,6 +287,48 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    fn fill_path(&self, build: impl FnOnce(&ID2D1GeometrySink), col: Color) {
+        if let (Some(g), Some(b)) = (self.path(build), self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// A shape with straight sides.
+    pub fn polygon(&self, points: &[(f32, f32)], col: Color) {
+        let Some((first, rest)) = points.split_first() else { return };
+        self.fill_path(
+            |s| unsafe {
+                s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_FILLED);
+                rest.iter().for_each(|p| s.AddLine(v2(p.0, p.1)));
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            },
+            col,
+        )
+    }
+    /// A slice of a cake; `from` and `to` as for an arc.
+    pub fn sector(&self, x: f32, y: f32, radius: f32, from: f32, to: f32, col: Color) {
+        if to - from >= 0.999 {
+            return self.circle(x, y, radius, col);
+        }
+        let at = |t: f32| {
+            let (s, c) = (t * std::f32::consts::TAU).sin_cos();
+            v2(x + radius * s, y - radius * c)
+        };
+        self.fill_path(
+            |s| unsafe {
+                s.BeginFigure(v2(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(at(from));
+                s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: at(to),
+                    size: D2D_SIZE_F { width: radius, height: radius },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: if to - from > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                });
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            },
+            col,
+        )
+    }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {
@@ -447,10 +489,27 @@ impl<'a> Painter<'a> {
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
-        let base = Matrix3x2 { M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
+        let b = self.base;
+        let base = Matrix3x2 { M31: b.M31 + r.x * b.M11 + r.y * b.M21, M32: b.M32 + r.x * b.M12 + r.y * b.M22, ..b };
         let mut p = Painter::new(self.dc, self.gfx, base, self.scale, (r.w, r.h));
         // Things may stick out of `r`, so only the outer limits count.
         p.seen = self.seen.offset(-r.x, -r.y);
+        draw(&mut p);
+        drop(p);
+        unsafe { self.dc.SetTransform(&self.base) }
+    }
+    /// The same, but turned clockwise around the middle of `r`, and squeezed there first.
+    pub fn turned(&mut self, r: Rect, degrees: f32, squeeze: (f32, f32), draw: impl FnOnce(&mut Painter)) {
+        let (b, (s, c)) = (self.base, degrees.to_radians().sin_cos());
+        // Where one step to the right and one step down lead now.
+        let (right, down) = ((c * squeeze.0, s * squeeze.0), (-s * squeeze.1, c * squeeze.1));
+        let there = |(x, y): (f32, f32)| (x * b.M11 + y * b.M21, x * b.M12 + y * b.M22);
+        let corner = (r.cx() - r.w / 2.0 * right.0 - r.h / 2.0 * down.0, r.cy() - r.w / 2.0 * right.1 - r.h / 2.0 * down.1);
+        let (x, y, o) = (there(right), there(down), there(corner));
+        let base = Matrix3x2 { M11: x.0, M12: x.1, M21: y.0, M22: y.1, M31: b.M31 + o.0, M32: b.M32 + o.1 };
+        let mut p = Painter::new(self.dc, self.gfx, base, self.scale, (r.w, r.h));
+        // What lies outside is hard to tell at an angle.
+        p.seen = rect(-1e4, -1e4, 2e4, 2e4);
         draw(&mut p);
         drop(p);
         unsafe { self.dc.SetTransform(&self.base) }

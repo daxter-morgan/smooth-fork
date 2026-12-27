@@ -10,6 +10,7 @@ pub mod calm;
 pub mod camera;
 pub mod clipboard;
 pub mod display;
+pub mod docker;
 pub mod errand;
 pub mod files;
 pub mod image;

@@ -2,6 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::calm::Sound;
+use smooth_core::chance::Way;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Island, Metric};
 use smooth_core::date::Date;
@@ -118,6 +119,63 @@ pub struct Tongue {
     /// The turn it was a minute ago.
     pub last: Option<i64>,
 }
+/// What to do on the randomizer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Random {
+    Show(Way),
+    Spin,
+    /// Put what was typed on the wheel.
+    Add,
+    Remove(usize),
+    Clear,
+    Dice(i8),
+    Sides(u8),
+    Roll,
+    Toss,
+    Pull,
+    /// Another password.
+    New,
+    Copy,
+    Flip(Part),
+}
+/// What a password may be made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Capitals,
+    Digits,
+    Symbols,
+    Clear,
+}
+#[derive(Default)]
+pub struct Chance {
+    /// Since when something moves, and for how long it will.
+    pub began: Option<(Instant, Duration)>,
+    /// For what flickers by on the way.
+    pub seed: u32,
+    /// The wheel turns, or has turned, from here to there, in degrees.
+    pub from: f32,
+    pub to: f32,
+    /// Known before the wheel stops. Whoever shows it has to wait for that.
+    pub won: Option<usize>,
+    pub dice: Vec<u8>,
+    /// Heads. And whether it was before.
+    pub coin: Option<bool>,
+    pub was: bool,
+    pub cards: Vec<Card>,
+    /// Only here, and only while the panel is open.
+    pub password: String,
+    pub copied: bool,
+}
+impl Chance {
+    /// How long it has been moving. Everything is over after a very long time.
+    pub fn secs(&self) -> f32 {
+        self.began.map_or(1e3, |b| b.0.elapsed().as_secs_f32())
+    }
+    pub fn forget(&mut self) {
+        self.password.clear();
+        self.copied = false;
+    }
+}
 /// How to move among the bookmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marking {
@@ -143,6 +201,23 @@ pub enum Serve {
     VpnWindow,
     /// Show this camera, or close it.
     Camera(usize),
+    /// Start or stop the container with this key.
+    Dock(u64, smooth_core::docker::Order),
+    /// Start Docker Desktop, or show its window.
+    DockerWindow,
+}
+/// Docker and its containers.
+#[derive(Default)]
+pub struct Docker {
+    pub engine: smooth_core::docker::Engine,
+    /// Those that are being started or stopped.
+    pub busy: std::collections::HashSet<String>,
+    /// What went wrong last.
+    pub error: String,
+    /// Stopping this one deletes it. It takes a second click.
+    pub sure: Option<String>,
+    /// Since when it has been starting.
+    pub waking: Option<std::time::Instant>,
 }
 /// How far one has come with an account.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -261,6 +336,8 @@ pub enum Field {
     Deck,
     /// The search in the bookmarks.
     Marks,
+    /// Something for the wheel.
+    Choice,
     /// The id of a program at Twitch.
     TwitchId,
     /// A channel on YouTube.
@@ -320,6 +397,8 @@ pub enum Slide {
     Input,
     /// Of the calming sounds.
     Calm,
+    /// Of the password.
+    Length,
     Brightness(isize),
     App(String),
     Seek,
@@ -423,6 +502,7 @@ pub enum Act {
     Lesson(Lesson),
     Serve(Serve),
     Marks(Marking),
+    Random(Random),
     /// How often the next new one is to come.
     DueNew(Every),
     Mute,
@@ -527,6 +607,7 @@ impl Act {
             Act::Lesson(..) => "Lesson",
             Act::Serve(..) => "Serve",
             Act::Marks(..) => "Marks",
+            Act::Random(..) => "Random",
             Act::Mute => "Mute",
             Act::MuteApp(..) => "MuteApp",
             Act::Mode(..) => "Mode",
@@ -733,6 +814,7 @@ pub struct State {
     pub calm: Calm,
     pub tongue: Tongue,
     pub marks: Marks,
+    pub chance: Chance,
     pub twitch: Twitch,
     pub tube: smooth_core::services::Tube,
     pub tube_silent: bool,
@@ -743,6 +825,7 @@ pub struct State {
     /// What it was asked to become.
     pub vpn_busy: Option<bool>,
     pub vpn_error: String,
+    pub docker: Docker,
     /// The camera that is shown.
     pub camera_on: Option<usize>,
     pub todos: Vec<Todo>,
@@ -838,6 +921,7 @@ impl State {
             calm: Calm::default(),
             tongue: Tongue::default(),
             marks: Marks::default(),
+            chance: Chance::default(),
             twitch: Twitch::default(),
             tube: Default::default(),
             tube_silent: false,
@@ -845,6 +929,7 @@ impl State {
             vpn: Default::default(),
             vpn_busy: None,
             vpn_error: String::new(),
+            docker: Docker::default(),
             camera_on: None,
             todos: vec![],
             stash: Default::default(),

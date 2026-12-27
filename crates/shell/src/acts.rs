@@ -360,6 +360,7 @@ impl App {
             Act::Calm(what) => self.calming(what),
             Act::Lesson(what) => self.lesson(what),
             Act::Serve(what) => self.serve(what),
+            Act::Random(what) => self.random(what),
             Act::Marks(Marking::Into(i)) => self.go_to_marks(|p| p.push(i)),
             Act::Marks(Marking::Back) => self.go_to_marks(|p| p.truncate(p.len().saturating_sub(1))),
             Act::Mute => {
@@ -690,6 +691,7 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::TwitchId => self.set_field(None),
+            Field::Choice => self.random(Random::Add),
             // The best one, as in Start.
             Field::Marks => {
                 let url = smooth_core::bookmarks::find(&self.st.marks.all, &text, 1).first().map(|f| f.url.to_string());

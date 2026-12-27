@@ -87,6 +87,8 @@ pub enum Tick {
     Voice,
     /// The calming sound has played long enough.
     Calm,
+    /// The next moment of what the randomizer shows.
+    Chance,
     /// Who is live, and what is new?
     Twitch,
     Tube,
@@ -571,6 +573,7 @@ impl App {
             }
             Tick::Voice => self.played(),
             Tick::Calm => self.calm_over(),
+            Tick::Chance => self.chance_tick(),
             Tick::Twitch => self.twitch_tick(),
             Tick::Tube => self.tube_tick(),
             Tick::Second => {
@@ -969,6 +972,8 @@ impl App {
                 self.dirty |= topic::SERVICES;
             }
             Msg::Switched(r) => self.vpn_switched(r),
+            Msg::Docker(e) => self.docker_said(e),
+            Msg::Docked(id, r) => self.docked(&id, r),
             Msg::Page(e) => self.page(e),
             Msg::CalmFailed(()) => self.calm_failed(),
             Msg::Voices(v) => {
@@ -1621,7 +1626,9 @@ impl App {
             What::Clips => self.open_clips(),
             What::Widget(Island::Calm) => self.open_calm(),
             What::Widget(Island::Youtube) => self.tube_seen(),
+            What::Widget(Island::Docker) => self.open_docker(),
             What::Widget(Island::Bookmarks) => self.open_marks(),
+            What::Widget(Island::Randomizer) => self.open_random(),
             What::Widget(Island::Language) => self.look_for_voices(),
             What::Widget(Island::Journal) => {
                 self.st.now = util::local_now();
@@ -1785,6 +1792,7 @@ impl App {
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
+        self.st.chance.forget();
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;

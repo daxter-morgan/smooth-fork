@@ -93,6 +93,16 @@ pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     scale(v, None, 1.0, on, Duration::ZERO)
 }
 
+/// Turn like a wheel that was given a push: off at once, then slower and slower.
+pub fn spin(v: &Visual, from: f32, to: f32, time: Duration) -> Result<()> {
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, from)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.12, Y: 0.55 }, Vector2 { X: 0.2, Y: 1.0 })?)?;
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("RotationAngleInDegrees"), &a)
+}
+
 /// Round light, fading towards its rim.
 fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
     let b = c.CreateRadialGradientBrush()?;

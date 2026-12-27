@@ -121,7 +121,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && ai_detail(st, i_much) == Detail::Rings).then(|| s.detail.clone());
-        if i_much.mini && i != Island::Ai && !views(i).is_empty() || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks) {
+        if i_much.mini && i != Island::Ai && !views(i).is_empty()
+            || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks | Island::Randomizer)
+        {
             s.tip = Some([s.label.as_str(), &s.detail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "));
         }
     }
@@ -211,9 +213,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Events => w("Events"),
         Island::Journal => w("Journal"),
         Island::Bookmarks => w("Bookmarks"),
+        Island::Randomizer => w("Randomizer"),
         Island::Startup => Some((tr("Startup apps").to_string(), Act::Url("ms-settings:startupapps".into()))),
         Island::Status | Island::Apps | Island::System | Island::Av | Island::Calm | Island::Language => None,
-        Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn => None,
+        Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn | Island::Docker => None,
     }
 }
 
@@ -425,10 +428,12 @@ fn service(f: &mut Flow, st: &State, much: Much, i: Island) {
             (casts, new, [(casts, tr("live")), (new, tr("new"))].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", "))
         }
         Island::Vpn => (0, 0, services::vpn_words(st).to_string()),
+        Island::Docker => (st.docker.engine.running(), 0, services::docker_words(st)),
         _ => (0, 0, st.camera_on.and_then(|i| s.cameras.get(i)).map_or(String::new(), |c| c.name.clone())),
     };
     let col = match i {
         Island::Vpn => services::vpn_color(st),
+        Island::Docker => services::docker_color(st),
         Island::Cameras if st.camera_on.is_some() => c.good,
         _ if on > 0 => c.bad,
         _ if new > 0 => c.accent,
@@ -447,7 +452,7 @@ fn service(f: &mut Flow, st: &State, much: Much, i: Island) {
             f.gap(7.0);
             return f.text(&within(&words, 40), 12.5, 400, if i == Island::Vpn { col } else { c.dim });
         }
-        for (n, col) in [(on, c.bad), (new, c.accent)].into_iter().filter(|x| x.0 > 0) {
+        for (n, col) in [(on, if i == Island::Docker { col } else { c.bad }), (new, c.accent)].into_iter().filter(|x| x.0 > 0) {
             f.gap(6.0);
             f.text(&n.to_string(), 12.5, 600, col);
         }
@@ -599,7 +604,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             return;
         }
-        Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn => {
+        Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn | Island::Docker => {
             f.gap(5.0);
             service(f, st, much, i);
             f.gap(5.0);
@@ -874,6 +879,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if !much.tight {
                 f.gap(7.0);
                 f.text(tr("Bookmarks"), 13.0, 600, c.text);
+            }
+        }
+        Island::Randomizer => {
+            f.add(16.0, |ui, r| ui.p.turned(r.center(14.0, 14.0), -12.0, (1.0, 1.0), |p| super::random::die(p, &Palette { accent: c.dim, on_accent: c.solid, ..c }, 6, 5, false)));
+            if !much.tight {
+                f.gap(7.0);
+                f.text(tr("Randomizer"), 13.0, 600, c.text);
+            }
+            if let Some(l) = super::random::last(st).filter(|_| much.full) {
+                f.gap(8.0);
+                f.text(&short(&l), 12.5, 400, c.dim);
             }
         }
         Island::Startup => {

@@ -23,8 +23,73 @@ pub struct Entry {
 pub fn title(day: Date) -> String {
     format!("{} {}", long_date(day), day.y)
 }
+/// Every day has a folder of its own, `2026.12.26`, with the entry and what was said.
+pub fn day_dir(dir: &Path, day: Date) -> PathBuf {
+    dir.join(day.key().replace('-', "."))
+}
 pub fn path(dir: &Path, day: Date) -> PathBuf {
-    dir.join(format!("{}.md", day.key()))
+    day_dir(dir, day).join(format!("{}.md", day.key()))
+}
+/// Where a recording is: with the day in its name, even if it went on past midnight.
+pub fn recording_path(dir: &Path, file: &str) -> PathBuf {
+    recorded(file).map_or_else(|| dir.join(file), |r| day_dir(dir, r.0).join(file))
+}
+/// The day a file belongs to: a recording, an entry, or another version of one, `2026-12-26 (143208).md`.
+fn day_of(file: &str) -> Option<Date> {
+    if let Some((d, _)) = recorded(file) {
+        return Some(d);
+    }
+    let name = file.strip_suffix(".md")?;
+    let day = name.split_once(" (").filter(|x| x.1.ends_with(')')).map_or(name, |x| x.0);
+    Date::parse(day).filter(|d| d.key() == day)
+}
+/// Entries and recordings used to lie side by side in one folder. Put those in `from` into the folders of their days in
+/// `to`. Nothing is written over, and what is not ours stays. Returns how many were moved and how many could not be.
+/// `shared`: other programs may keep notes there under the same names, so an entry has to begin with a title of ours.
+pub fn gather(from: &Path, to: &Path, shared: bool) -> (usize, usize) {
+    let (mut moved, mut left) = (0, 0);
+    for f in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        if !f.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Some((name, day)) = f.file_name().into_string().ok().and_then(|n| day_of(&n).map(|d| (n, d))) else { continue };
+        if shared && recorded(&name).is_none() && !titled(&f.path(), day) {
+            continue;
+        }
+        let dir = day_dir(to, day);
+        let mut there = dir.join(&name);
+        if there.exists() {
+            // Another version of that day. Recordings have to keep their names.
+            let Some(free) = name.strip_suffix(".md").and_then(|n| (2..100).map(|i| dir.join(format!("{n} ({i}).md"))).find(|p| !p.exists())) else {
+                left += 1;
+                continue;
+            };
+            there = free;
+        }
+        match std::fs::create_dir_all(&dir).and_then(|_| carry(&f.path(), &there)) {
+            Ok(()) => moved += 1,
+            Err(_) => left += 1,
+        }
+    }
+    (moved, left)
+}
+/// `# Saturday, December 26 2026`, in whichever language it was.
+fn titled(file: &Path, day: Date) -> bool {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let words: Vec<&str> = text.lines().next().unwrap_or("").split(' ').collect();
+    words.len() == 5 && words[0] == "#" && words[1].ends_with(',') && [words[2], words[3]].contains(&day.d.to_string().as_str()) && words[4] == day.y.to_string()
+}
+fn carry(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // Perhaps to another disk. The first one goes only when the second is whole.
+    let whole = std::fs::copy(from, to).is_ok_and(|n| from.metadata().is_ok_and(|m| m.len() == n));
+    if !whole {
+        let _ = std::fs::remove_file(to);
+        return Err(Error::from(ErrorKind::Other));
+    }
+    std::fs::remove_file(from)
 }
 /// `2026-12-26_143208.wav`
 pub fn recording(local: i64) -> String {
@@ -89,7 +154,7 @@ impl Entry {
     }
     /// A recording that no entry mentions was made just before the program ended.
     fn adopt(&mut self, dir: &Path, day: Date, busy: Option<&str>) {
-        let names = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
+        let names = std::fs::read_dir(day_dir(dir, day)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
         let mut new: Vec<String> = names.filter(|n| recorded(n).is_some_and(|x| x.0 == day) && Some(n.as_str()) != busy && !self.voices.iter().any(|v| v.file == *n)).collect();
         new.sort();
         self.voices.extend(new.into_iter().map(|file| Voice { file, text: String::new() }));
@@ -127,7 +192,7 @@ pub fn save(dir: &Path, day: Date, e: &Entry, seen: Option<&str>, local: i64) ->
     }
     if let Some(t) = there.filter(|t| Some(t.as_str()) != seen) {
         let time = crate::date::stamp(local);
-        let other = dir.join(format!("{} ({}).md", day.key(), time.rsplit(' ').next().unwrap_or("")));
+        let other = day_dir(dir, day).join(format!("{} ({}).md", day.key(), time.rsplit(' ').next().unwrap_or("")));
         if other.exists() {
             return Err(Error::from(ErrorKind::AlreadyExists));
         }
@@ -192,20 +257,47 @@ mod tests {
         e.text = "ours".into();
         save(&t.0, DAY, &e, seen.as_deref(), DAY.at(61)).unwrap();
         assert_eq!(load(&t.0, DAY, None).unwrap().0.text, "ours");
-        assert!(std::fs::read_to_string(t.0.join("2026-12-26 (010100).md")).unwrap().contains("Notepad"));
+        assert!(std::fs::read_to_string(t.0.join("2026.12.26").join("2026-12-26 (010100).md")).unwrap().contains("Notepad"));
     }
     #[test]
     fn what_cannot_be_read_is_not_replaced() {
         let t = Temp::new("bad");
+        std::fs::create_dir_all(day_dir(&t.0, DAY)).unwrap();
         std::fs::write(path(&t.0, DAY), [0xff, 0xfe, 0x00, 0xd8]).unwrap();
         assert!(load(&t.0, DAY, None).is_err() && save(&t.0, DAY, &entry(), None, 0).is_err());
         assert_eq!(std::fs::read(path(&t.0, DAY)).unwrap().len(), 4);
     }
     #[test]
+    fn old_entries_move_into_the_folders_of_their_days() {
+        let (a, b) = (Temp::new("from"), Temp::new("to"));
+        let ours = ["2026-12-26.md", "2026-12-26 (010100).md", "2026-12-26_143208.wav", "2026-12-25.md"];
+        for f in ours.iter().chain(&["shopping.md", "2026-12-26 plans.md", "song.wav"]) {
+            std::fs::write(a.0.join(f), *f).unwrap();
+        }
+        // That day has been written to in the new place already.
+        std::fs::create_dir_all(day_dir(&b.0, DAY)).unwrap();
+        std::fs::write(path(&b.0, DAY), "new").unwrap();
+        assert_eq!(gather(&a.0, &b.0, false), (4, 0));
+        let day = b.0.join("2026.12.26");
+        let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+        assert_eq!((read(day.join("2026-12-26.md")), read(day.join("2026-12-26 (2).md"))), ("new".into(), ours[0].into()));
+        assert_eq!((read(day.join(ours[1])), read(recording_path(&b.0, ours[2]))), (ours[1].into(), ours[2].into()));
+        assert_eq!(read(b.0.join("2026.12.25").join(ours[3])), ours[3]);
+        assert_eq!(std::fs::read_dir(&a.0).unwrap().count(), 3, "what is not ours stays");
+        assert_eq!((gather(&a.0, &b.0, false), gather(&b.0, &b.0, true), gather(&a.0.join("no"), &b.0, false)), ((0, 0), (0, 0), (0, 0)));
+        // In one folder of the user's own.
+        std::fs::write(a.0.join(ours[3]), Entry { text: "x".into(), ..Default::default() }.write(Date { d: 25, ..DAY })).unwrap();
+        std::fs::write(a.0.join(ours[0]), "# Plans\nof another program").unwrap();
+        assert_eq!(gather(&a.0, &a.0, true), (1, 0));
+        assert_eq!(load(&a.0, Date { d: 25, ..DAY }, None).unwrap().0.text, "x");
+        assert!(a.0.join(ours[0]).exists());
+    }
+    #[test]
     fn a_lost_recording_is_found() {
         let t = Temp::new("lost");
+        std::fs::create_dir_all(day_dir(&t.0, DAY)).unwrap();
         for f in ["2026-12-26_090000.wav", "2026-12-26_100000.wav", "2026-12-25_100000.wav", "song.wav"] {
-            std::fs::write(t.0.join(f), "x").unwrap();
+            std::fs::write(day_dir(&t.0, DAY).join(f), "x").unwrap();
         }
         let e = load(&t.0, DAY, Some("2026-12-26_100000.wav")).unwrap().0;
         assert_eq!(e.voices.iter().map(|v| v.file.as_str()).collect::<Vec<_>>(), ["2026-12-26_090000.wav"]);

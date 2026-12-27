@@ -198,10 +198,12 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Language => tr("Language"),
         Island::Calm => tr("Meditation"),
         Island::Bookmarks => tr("Bookmarks"),
+        Island::Randomizer => tr("Randomizer"),
         Island::Cameras => tr("Cameras"),
         Island::Twitch => "Twitch",
         Island::Youtube => "YouTube",
         Island::Vpn => "ExpressVPN",
+        Island::Docker => "Docker",
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -269,6 +271,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.pick(tr("Alignment"), "", picks!(cfg.bar.align, bar.align; tr("Left") => Side::Left, tr("Center") => Side::Center, tr("Right") => Side::Right));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
                 tr("Hide by itself"),
@@ -287,7 +290,7 @@ fn rows(l: &mut List, p: Page) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.flip(i))));
             }
-            l.button(tr("Cameras, Twitch, YouTube and VPN"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
+            l.button(tr("Cameras, Twitch, YouTube, VPN and Docker"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
             l.section(tr("Apps"));
             l.switch(tr("Hide the pinned apps"), tr("Until you press the arrow next to the open ones"), cfg.bar.fold_pins, Act::FoldPins);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
@@ -348,6 +351,10 @@ fn rows(l: &mut List, p: Page) {
                     l.part(super::wellness::name(&k.kind), "", k.on, Act::Check(i, Do::Flip), to(i > 0, true), to(i + 1 < n, false));
                 }
             }
+            if cfg.bar.order.contains(&Island::Randomizer) {
+                l.section(tr("In the randomizer"));
+                l.toggle(tr("Animations"), tr("Even if they are off in Windows"), cfg.randomizer.animate, |c| c.randomizer.animate ^= true);
+            }
             if cfg.bar.order.contains(&Island::Journal) {
                 l.section(tr("In the journal"));
                 parts(
@@ -383,7 +390,10 @@ fn rows(l: &mut List, p: Page) {
                         Ear::Ready => l.button(name, tr("Whisper is installed"), tr("Remove"), Act::Journal(Diary::Whisper(false))),
                     }
                 }
-                l.field(tr("Folder"), tr("Entries stay where they were written"), Field::Folder, &crate::journal::usual().to_string_lossy());
+                l.field(tr("Folder"), tr("Each day has a folder of its own, for the entry and the voice notes"), Field::Folder, &crate::journal::usual().to_string_lossy());
+                if crate::journal::in_cloud(&crate::journal::folder(st)) {
+                    l.note(tr("This folder is in OneDrive, so your entries and recordings are kept there too. For a journal only on this PC, choose another folder."));
+                }
             }
         }
         Page::Home => {
@@ -601,6 +611,9 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Shorts too"), "", s.shorts, |c| c.services.shorts ^= true);
             l.section("ExpressVPN");
             l.note(tr("It is switched by the program that comes with it. Choose the place to connect to in its own window."));
+            l.section("Docker");
+            l.button("Docker Desktop", &super::services::docker_words(st), tr("Open"), Act::Serve(Serve::DockerWindow));
+            l.note(tr("Starts and stops the containers of this PC. New ones are made, and old ones deleted, in Docker itself."));
         }
         Page::Privacy => {
             l.section(tr("What stays here"));

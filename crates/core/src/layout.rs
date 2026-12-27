@@ -15,10 +15,10 @@ pub struct Placed<K> {
     pub w: f32,
 }
 
-/// A row of islands, centred as a whole.
-pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
+/// A row of islands within the margins. `share` of the room that is left goes before it: with 0.5 it is centred.
+pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32, margin: f32, share: f32) -> Vec<Placed<K>> {
     let total = items.iter().map(|i| i.w + gap).sum::<f32>() - gap;
-    let mut x = ((width - total) / 2.0).round();
+    let mut x = (margin + (width - margin * 2.0 - total) * share).round();
     let mut out = Vec::with_capacity(items.len());
     for i in items {
         out.push(Placed { kind: i.kind, x, w: i.w });
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn the_row_is_centred_whatever_is_in_it() {
         for items in [vec![it('p', 230.0)], vec![it('s', 232.0), it('p', 230.0), it('a', 346.0), it('i', 96.0)], vec![it('p', 200.0), it('a', 300.0)]] {
-            let p = row(&items, 1920.0, 8.0);
+            let p = row(&items, 1920.0, 8.0, 12.0, 0.5);
             let last = p.last().unwrap();
             assert!(even(&p) && p.len() == items.len(), "{p:?}");
             assert!((p[0].x - (1920.0 - last.x - last.w)).abs() <= 1.0, "{p:?}");
@@ -119,7 +119,7 @@ mod tests {
     }
     #[test]
     fn neighbours_step_back_from_the_one_that_grows() {
-        let r = row(&[it('s', 200.0), it('p', 200.0), it('a', 300.0)], 1200.0, 8.0);
+        let r = row(&[it('s', 200.0), it('p', 200.0), it('a', 300.0)], 1200.0, 8.0, 12.0, 0.5);
         let p = grow(&r, 'p', 400.0, 0.5, 1200.0, 8.0, 8.0);
         assert!(even(&p) && p.len() == 3);
         assert_eq!(p[1].x + 200.0, r[1].x + 100.0, "it stays over the same place");
@@ -129,7 +129,7 @@ mod tests {
     }
     #[test]
     fn what_grows_stays_on_the_screen() {
-        let r = row(&[it('w', 100.0), it('s', 200.0), it('p', 200.0), it('a', 300.0)], 1000.0, 8.0);
+        let r = row(&[it('w', 100.0), it('s', 200.0), it('p', 200.0), it('a', 300.0)], 1000.0, 8.0, 12.0, 0.5);
         let p = grow(&r, 's', 400.0, 1.0, 1000.0, 8.0, 8.0);
         assert_eq!(p[0], Placed { kind: 's', x: 8.0, w: 400.0 });
         assert!(even(&p) && p.last().unwrap().x + p.last().unwrap().w <= 992.0);
@@ -140,6 +140,15 @@ mod tests {
         assert_eq!(fit_apps(5, 40.0, 10.0, 210.0), 5);
         assert_eq!(fit_apps(6, 40.0, 10.0, 210.0), 4);
         assert_eq!(fit_apps(3, 40.0, 10.0, 0.0), 0);
+    }
+    #[test]
+    fn a_row_stands_on_either_side() {
+        let items = [Item { kind: 's', w: 200.0 }, Item { kind: 'p', w: 100.0 }];
+        let ends = |share| {
+            let r = row(&items, 1000.0, 8.0, 12.0, share);
+            (r[0].x, r[1].x + r[1].w)
+        };
+        assert_eq!((ends(0.0), ends(0.5), ends(1.0)), ((12.0, 320.0), (346.0, 654.0), (680.0, 988.0)));
     }
     #[test]
     fn neighbours_wait_for_the_pointer() {

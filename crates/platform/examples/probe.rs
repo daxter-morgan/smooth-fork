@@ -256,6 +256,28 @@ fn main() {
                     println!("{i}: {}, {} at the top, {} links", s.browser, s.marks.len(), smooth_core::bookmarks::count(&s.marks));
                 }
             }
+            // Only listens, unless it is given the id of a container and an order for it.
+            "docker" => {
+                use smooth_core::docker::Order::*;
+                let a: Vec<String> = std::env::args().skip(2).collect();
+                let w = docker::watch(std::sync::Arc::new(|e: smooth_core::docker::Engine| println!("{:?}", e.all().iter().map(|c| (&c.id[..4], c.life, &c.status, c.port)).collect::<Vec<_>>())));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if let [id, orders @ ..] = &a[..] {
+                    for o in orders {
+                        let what = match o.as_str() {
+                            "start" => Start,
+                            "stop" | "stop!" => Stop,
+                            "restart" => Restart,
+                            _ => Resume,
+                        };
+                        let t = std::time::Instant::now();
+                        println!("{o}: {:?} in {:?}", docker::carry_out(id, what, o.ends_with('!')), t.elapsed());
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                }
+                drop(w);
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
             // Only listens; it switches nothing.
             "vpn" => {
                 println!("its window is there: {}", vpn::running());

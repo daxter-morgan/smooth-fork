@@ -12,12 +12,12 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, cameras, Twitch, YouTube, a VPN switch, AI plan limits, GitHub
+**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, a randomizer, cameras, Twitch, YouTube, a VPN switch, Docker, AI plan limits, GitHub
 activity, screen time, wallpaper, and a link to the apps that start with Windows. Open apps come first. After a line
 and an arrow come the pinned ones, hidden until you press the arrow; one that runs is always there. Drag islands and apps to reorder them. *Settings → Islands* sets how much each island
 shows, only its icon, the usual, or all details, and which parts it has in which order. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
-screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
+screen, at the bottom or at the top, and on the left, in the middle or on the right. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
@@ -34,6 +34,12 @@ the speaker reads it aloud, if Windows has a voice for that language (*Settings 
 The bookmarks island lists what is saved in Brave, Chrome, Edge, Vivaldi, Opera, Arc, Firefox and their kin, with the same folders. Type to
 search all of them at once; a link opens in your default browser. They are only read, each time the panel opens. Only pages of the web are listed.
 
+The randomizer leaves it to chance: a wheel with the options you type in, one to twelve dice with four to twenty sides, a coin, three
+tarot cards from the deck of the journal, and passwords. Every option has the same chance; the numbers come from Windows' own source for
+cryptography. A password is made of what you allow, without look-alikes such as `1 l I |` and `0 O o` if you like. Copying it marks it so
+that clipboard histories leave it out, and Smooth forgets it when the panel closes. It is animated even if
+animations are off in Windows, unless you switch that off under *Settings → Islands*.
+
 Services have islands of their own, and a page in the settings, *Services*:
 
 - **Cameras** opens the live view of Ring, or any page of your own, in a small window above the bar. Pages have to be https, unless they are in your
@@ -42,12 +48,16 @@ Services have islands of their own, and a page in the settings, *Services*:
   [dev.twitch.tv](https://dev.twitch.tv/console/apps/create), paste the ID, and confirm the code. The key to the account is kept encrypted.
 - **YouTube** shows new videos and broadcasts of the channels you add, without an account or a key. News may take a quarter of an hour or so.
 - **ExpressVPN** shows whether it is on, switches it, and starts it if need be, through the `expressvpnctl` that comes with it.
+- **Docker** lists the containers of Docker Desktop, running and idle, and starts, stops and restarts them, or opens their page. It talks to
+  the engine on this PC only, over its local pipe, and never deletes anything unasked: a container made with `--rm` takes a second click to stop.
 
 The meditation island plays white, pink and brown noise, waves, rain and tones from 40 to 963 Hz, all made on the spot, and any
 recording in *Smooth Sounds* in your user folder, over and over until the time you set is up.
 
-The journal has a page for every day. It saves itself while you write, as a Markdown file in *Smooth Journal* in your user folder,
-which any program can open; it is not encrypted, and it stays when you remove Smooth. A voice note is recorded next to it and then
+The journal has a page for every day. It saves itself while you write, as a Markdown file in *Documents\Smooth Journal*,
+in a folder for each day such as `2026.12.25`,
+which any program can open; it is not encrypted, and it stays when you remove Smooth. If your Documents are in OneDrive, so is the journal;
+the settings can put it elsewhere. A voice note is recorded next to it and then
 written down on this PC: by Windows, or much better by [Whisper](https://github.com/ggml-org/whisper.cpp), which the journal
 offers to download once (200 MB, checked against a fixed SHA-256). Above the page are a word for the day, a tarot card, the sign and
 season of the sun and the phase of the moon; *Settings → Islands* chooses which, their order, and the folder. The cards are the
@@ -143,7 +153,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.3.exe
+Get-FileHash .\Smooth-Setup-V1.4.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:

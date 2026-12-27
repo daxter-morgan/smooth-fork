@@ -49,6 +49,9 @@ pub enum Msg {
     /// The channel somebody typed in, if there is one.
     Channel(Option<smooth_core::services::Channel>),
     Vpn((smooth_core::services::Vpn, String)),
+    Docker(smooth_core::docker::Engine),
+    /// The container that was given an order, and what came of it.
+    Docked(String, Result<(), smooth_core::docker::No>),
     /// It has done what it was asked to, or not.
     Switched(Result<(), String>),
     Page(os::webview::Event),

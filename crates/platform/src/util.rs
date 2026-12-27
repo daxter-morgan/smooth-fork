@@ -36,6 +36,16 @@ pub fn take(p: PWSTR) -> String {
 }
 
 /// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
+/// The user's Documents, wherever they are; for many that is in OneDrive.
+pub fn documents() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s.filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
+}
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
@@ -288,6 +298,15 @@ pub fn sha256(b: &[u8]) -> String {
     let mut sum = [0u8; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+}
+/// A number nobody can foresee, good enough for passwords.
+pub fn random() -> u32 {
+    use windows::Win32::Security::Cryptography::*;
+    let mut b = [0u8; 4];
+    let ok = unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok();
+    // Rather none at all than a password of zeroes.
+    assert!(ok, "Windows has no random numbers");
+    u32::from_le_bytes(b)
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()

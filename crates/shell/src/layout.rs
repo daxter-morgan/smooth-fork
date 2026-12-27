@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Edge, Island, Side};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -60,7 +60,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
-    let mut placed = row(&items, ctx.w, GAP);
+    let mut placed = row(&items, ctx.w, GAP, MARGIN, st.cfg.bar.align.share());
     if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
@@ -69,7 +69,10 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             Ordering::Equal => 0.5,
             Ordering::Greater => 0.0,
         };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        let with = |hold| grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        // At a side of the screen there is room only away from it. If there is not enough, the pill and the apps matter most.
+        let aside = Some(st.cfg.bar.align).filter(|a| *a != Side::Center).map(|a| with(a.share())).filter(|v| v.len() == placed.len());
+        placed = aside.unwrap_or_else(|| with(hold));
     }
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
@@ -132,6 +135,26 @@ mod tests {
                 for (i, r) in &v {
                     assert!(r.x >= 0.0 && r.right() <= w && r.y >= 0.0 && r.bottom() <= h, "{i:?} {r:?} on {w}x{h}");
                 }
+            }
+        }
+    }
+    #[test]
+    fn the_bar_stands_where_it_is_told() {
+        let sh = shared();
+        for (side, w) in [Side::Left, Side::Center, Side::Right].into_iter().flat_map(|s| [(s, 1920.0), (s, 1080.0)]) {
+            let (mut ctx, mut st) = screen(w, 1080.0);
+            st.cfg.bar.align = side;
+            let rest = islands(&st, &sh, &mut ctx, None);
+            let (first, last) = (rest[0].1.x, w - rest[rest.len() - 1].1.right());
+            match side {
+                Side::Left => assert!(first == MARGIN && last > first, "{first} {last}"),
+                Side::Center => assert!((first - last).abs() <= 1.0, "{first} {last}"),
+                Side::Right => assert!((last - MARGIN).abs() <= 1.0 && first > last, "{first} {last}"),
+            }
+            for i in [Island::Status, Island::Pill] {
+                let v = islands(&st, &sh, &mut ctx, Some((i, (456.0, 700.0))));
+                assert!(v.iter().all(|x| x.1.x >= 0.0 && x.1.right() <= w), "{side:?} {i:?} {v:?}");
+                assert!([i, Island::Pill].iter().all(|k| v.iter().any(|x| x.0 == *k)), "{side:?} {i:?} {v:?}");
             }
         }
     }

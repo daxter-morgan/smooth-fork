@@ -1,10 +1,11 @@
-//! The panels of the services: cameras, Twitch, YouTube and the VPN.
+//! The panels of the services: cameras, Twitch, YouTube, the VPN and Docker.
 use super::widgets::{title, PAD};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::color::Color;
 use smooth_core::config::{Config, Island};
 use smooth_core::date::span;
+use smooth_core::docker::{Container, Engine, Life, Order};
 use smooth_core::i18n::tr;
 use smooth_core::services::{Clip, Stream, Vpn};
 use smooth_core::{rect, Rect};
@@ -20,6 +21,7 @@ pub fn glyph(i: Island) -> char {
         Island::Cameras => g::CAMERA,
         Island::Twitch => g::LIVE,
         Island::Youtube => g::VIDEO,
+        Island::Docker => g::BOX,
         _ => g::SHIELD,
     }
 }
@@ -49,6 +51,37 @@ pub fn vpn_color(st: &State) -> Color {
         _ => c.dim,
     }
 }
+pub fn docker_words(st: &State) -> String {
+    match &st.docker.engine {
+        Engine::Ready(all) => {
+            let on = st.docker.engine.running();
+            format!("{on} {}, {} {}", tr("running"), all.len() - on, tr("idle"))
+        }
+        Engine::Missing => tr("Docker Desktop is not on this computer").into(),
+        Engine::Asleep if !waking(st) => tr("Docker is not running").into(),
+        Engine::Unknown => String::new(),
+        _ => tr("Docker is starting…").into(),
+    }
+}
+pub fn docker_color(st: &State) -> Color {
+    let (c, e) = (st.pal, &st.docker.engine);
+    match e {
+        _ if e.all().iter().any(|x| x.sick) => c.warn,
+        _ if e.running() > 0 => c.good,
+        _ => c.dim,
+    }
+}
+/// It has been told to start, not too long ago.
+fn waking(st: &State) -> bool {
+    st.docker.waking.is_some_and(|t| t.elapsed().as_secs() < 180)
+}
+/// Two headings at most: those that run, and those that do not.
+fn headings(all: &[Container]) -> usize {
+    let idle = all.iter().filter(|c| c.life == Life::Idle).count();
+    (idle > 0) as usize + (idle < all.len()) as usize
+}
+const HEADING: f32 = 26.0;
+
 /// The broadcasts that are on, on YouTube: channel, video and title.
 pub fn casts(st: &State) -> Vec<(&str, &str, &str)> {
     let s = &st.cfg.services;
@@ -66,8 +99,9 @@ fn count(st: &State, i: Island) -> usize {
         _ => 0,
     }
 }
-fn foot(i: Island) -> f32 {
+fn foot(st: &State, i: Island) -> f32 {
     match i {
+        Island::Docker => 48.0 + if st.docker.error.is_empty() { 0.0 } else { 38.0 },
         Island::Cameras => 104.0,
         _ => 0.0,
     }
@@ -75,7 +109,11 @@ fn foot(i: Island) -> f32 {
 pub fn size(st: &State, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = match i {
         Island::Vpn => 74.0 + 52.0 + if st.vpn_error.is_empty() { 0.0 } else { 22.0 },
-        _ => (count(st, i) as f32 * ROW).max(if i == Island::Cameras { ROW } else { 196.0 }) + foot(i),
+        Island::Docker => {
+            let all = st.docker.engine.all();
+            (all.len() as f32 * ROW + headings(all) as f32 * HEADING).max(150.0) + foot(st, i)
+        }
+        _ => (count(st, i) as f32 * ROW).max(if i == Island::Cameras { ROW } else { 196.0 }) + foot(st, i),
     };
     (W, (PAD * 2.0 + 34.0 + h).min(600.0).min(ctx.h - 90.0))
 }
@@ -135,8 +173,76 @@ pub fn draw(ui: &mut Ui, i: Island) {
                 begin(ui, a, i, tr("Nothing here yet"), tr("New videos appear here"), None);
             }
         }
+        Island::Docker => docker(ui, a),
         _ => vpn(ui, a),
     }
+}
+fn docker(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let ready = matches!(st.docker.engine, Engine::Ready(_));
+    head(ui, &mut a, "Docker", &if ready { docker_words(st) } else { String::new() });
+    let mut f = a.cut_bottom(foot(st, Island::Docker));
+    if !st.docker.error.is_empty() {
+        ui.para(&st.docker.error, f.cut_top(38.0).inset(4.0, 2.0), 12.0, c.warn);
+    }
+    let i = Island::Docker;
+    match &st.docker.engine {
+        Engine::Ready(all) if all.is_empty() => begin(ui, a, i, tr("No containers"), tr("Those you make in Docker appear here"), None),
+        Engine::Ready(all) => ui.out.body = Some((a, all.len() as f32 * ROW + headings(all) as f32 * HEADING)),
+        Engine::Missing => return begin(ui, a, i, tr("Docker Desktop is not on this computer"), "", None),
+        Engine::Asleep if !waking(st) => begin(ui, a, i, tr("Docker is not running"), tr("Its containers rest until it does"), None),
+        Engine::Unknown => {}
+        _ => begin(ui, a, i, tr("Docker is starting…"), tr("This can take a minute"), None),
+    }
+    let asleep = st.docker.engine == Engine::Asleep && !waking(st);
+    let (l, k) = if asleep { (tr("Start Docker Desktop"), Kind::Primary) } else { (tr("Open Docker Desktop"), Kind::Normal) };
+    ui.button(f.cut_bottom(40.0), Some(if asleep { g::PLAY } else { g::WINDOW }), l, k, Act::Serve(Serve::DockerWindow));
+}
+/// A container, with its buttons on the right.
+fn container(ui: &mut Ui, r: Rect, x: &Container) {
+    let (st, c) = (ui.st, ui.c);
+    ui.p.fill(r, 14.0, c.card);
+    let mut r = r.inset(10.0, 0.0);
+    let busy = st.docker.busy.contains(&x.id);
+    let col = match x.life {
+        _ if busy || x.sick => c.warn,
+        Life::Running => c.good,
+        Life::Paused | Life::Between => c.warn,
+        Life::Idle => c.dim,
+    };
+    let i = r.cut_left(34.0).center(34.0, 34.0);
+    ui.p.circle(i.cx(), i.cy(), 17.0, col.alpha(0.18));
+    ui.p.icon(g::BOX, i, 15.0, col);
+    r.cut_left(11.0);
+    if !busy {
+        let of = |s: &str| format!("{s}: {}", x.name);
+        let order = |o| Act::Serve(Serve::Dock(x.key(), o));
+        let mut put = |gl: char, l: &str, act: Act| {
+            let b = r.cut_right(32.0).center(32.0, 32.0);
+            ui.icon_button(b, gl, &of(l), act).tip = Some(l.into());
+        };
+        match x.life {
+            Life::Idle => put(g::PLAY, tr("Start"), order(Order::Start)),
+            _ => put(g::STOP, tr("Stop"), order(Order::Stop)),
+        }
+        match x.life {
+            Life::Running => put(g::RESTART, tr("Restart"), order(Order::Restart)),
+            Life::Paused => put(g::PLAY, tr("Resume"), order(Order::Resume)),
+            _ => {}
+        }
+        if let Some(p) = x.port {
+            put(g::GLOBE, tr("Open in the browser"), Act::Url(format!("http://localhost:{p}")));
+        }
+        r.cut_right(6.0);
+    }
+    let sure = st.docker.sure.as_ref() == Some(&x.id);
+    let sub = match () {
+        _ if busy => tr("One moment…").to_string(),
+        _ if sure => tr("Stopping deletes it. Click again if you are sure").into(),
+        _ => [x.status.as_str(), &x.from].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · "),
+    };
+    ui.text(&x.name, rect(r.x, r.cy() - 18.0, r.w, 19.0), 13.0, 600, c.text);
+    ui.text(&sub, rect(r.x, r.cy() + 1.0, r.w, 17.0), 11.5, 400, if sure { c.warn } else { c.dim });
 }
 fn vpn(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
@@ -177,7 +283,7 @@ fn vpn(ui: &mut Ui, mut a: Rect) {
 fn cameras(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     head(ui, &mut a, tr("Cameras"), "");
-    let mut f = a.cut_bottom(foot(Island::Cameras));
+    let mut f = a.cut_bottom(foot(st, Island::Cameras));
     let t = f.cut_top(50.0).inset(0.0, 3.0);
     ui.p.fill(t, 14.0, c.card);
     ui.text(tr("Keep above other windows"), t.inset(14.0, 0.0), 13.0, 400, c.text);
@@ -240,6 +346,16 @@ pub fn body(ui: &mut Ui, i: Island) {
                 let on = st.camera_on == Some(n);
                 let (gl, col, sub) = if on { (g::STOP, c.good, tr("Open; click to close")) } else { (g::PLAY, c.accent, tr("Live view")) };
                 row(ui, &mut a, gl, col, (&cam.name, sub), "", Act::Serve(Serve::Camera(n)));
+            }
+        }
+        Island::Docker => {
+            let mut last = None;
+            for x in st.docker.engine.all() {
+                let idle = x.life == Life::Idle;
+                if last.replace(idle) != Some(idle) {
+                    ui.text(if idle { tr("Idle") } else { tr("Running") }, a.cut_top(HEADING).inset(4.0, 0.0), 12.0, 600, c.dim);
+                }
+                container(ui, a.cut_top(ROW).inset(0.0, 3.0), x);
             }
         }
         Island::Twitch => {

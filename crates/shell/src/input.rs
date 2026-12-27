@@ -512,6 +512,7 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Slide::Calm => self.calm_volume(v),
+            Slide::Length => self.password_length(v),
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
@@ -630,6 +631,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Widget(Island::Bookmarks) => Some(Field::Marks),
+            What::Widget(Island::Randomizer) if self.st.cfg.randomizer.tab == smooth_core::chance::Way::Wheel => Some(Field::Choice),
             What::Widget(Island::Journal) if !self.st.journal.shut => Some(Field::Journal),
             _ => None,
         }
@@ -782,7 +784,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Marks) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Marks | Field::Choice) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);

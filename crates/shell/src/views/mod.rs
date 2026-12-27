@@ -9,6 +9,7 @@ pub mod home;
 pub mod journal;
 pub mod menu;
 pub mod quick;
+pub mod random;
 pub mod services;
 pub mod settings;
 pub mod start;
@@ -56,6 +57,7 @@ pub mod topic {
     pub const TONGUE: u32 = 1 << 28;
     pub const SERVICES: u32 = 1 << 29;
     pub const MARKS: u32 = 1 << 30;
+    pub const CHANCE: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -97,11 +99,13 @@ pub fn topics(w: &What) -> u32 {
         What::System(_) => STATS | ICONS,
         What::Island(I::Wellness) => WELL | SCREEN,
         What::Widget(I::Wellness) => WELL | SCREEN | EDIT | VIEW,
-        What::Island(I::Cameras | I::Twitch | I::Youtube | I::Vpn) => SERVICES,
+        What::Island(I::Cameras | I::Twitch | I::Youtube | I::Vpn | I::Docker) => SERVICES,
         What::Widget(i) if i.service() => SERVICES | VIEW | CLOCK,
         // It always says the same, too.
         What::Island(I::Bookmarks) => 0,
         What::Widget(I::Bookmarks) => MARKS | EDIT | VIEW,
+        What::Island(I::Randomizer) => CHANCE,
+        What::Widget(I::Randomizer) => CHANCE | EDIT | VIEW | ICONS,
         What::Island(I::Calm) => CALM,
         What::Widget(I::Calm) => CALM | VIEW,
         What::Island(I::Language) => TONGUE,
@@ -177,6 +181,8 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Widget(I::Bookmarks) => ("marks".into(), format!("{:?}{}", st.marks.path, st.draft(Field::Marks).trim())),
+        // Each has a size of its own.
+        What::Widget(I::Randomizer) => (format!("random{:?}", st.cfg.randomizer.tab), String::new()),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
@@ -208,6 +214,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(smooth_core::config::Island::Calm) => calm::size(st, ctx),
         What::Widget(smooth_core::config::Island::Language) => tongue::size(st, sh, ctx),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::size(ctx),
+        What::Widget(smooth_core::config::Island::Randomizer) => random::size(st, ctx),
         What::Widget(i) if i.service() => services::size(st, ctx, *i),
         What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
@@ -257,6 +264,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Widget(smooth_core::config::Island::Calm) => calm::draw(ui),
         What::Widget(smooth_core::config::Island::Language) => tongue::draw(ui),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::draw(ui),
+        What::Widget(smooth_core::config::Island::Randomizer) => random::draw(ui),
         What::Widget(i) if i.service() => services::draw(ui, *i),
         What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
@@ -287,6 +295,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Widget(smooth_core::config::Island::Calm) => calm::body(ui),
         What::Widget(smooth_core::config::Island::Language) => tongue::body(ui),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::body(ui),
+        What::Widget(smooth_core::config::Island::Randomizer) => random::body(ui),
         What::Widget(i) if i.service() => services::body(ui, *i),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),

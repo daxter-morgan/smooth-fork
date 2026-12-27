@@ -1,7 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui, Wheel};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -230,6 +230,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    wheel: Option<(Wheel, Layer)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -259,6 +260,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            wheel: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -304,6 +306,7 @@ impl Page {
         })?;
         self.out = out;
         self.parts(cx)?;
+        self.wheel(cx)?;
         self.sprites(cx)?;
         match self.out.body {
             Some((area, total)) => {
@@ -342,6 +345,39 @@ impl Page {
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
         }
+        Ok(())
+    }
+
+    /// The wheel is painted once and turned by the compositor, as smoothly as the screen can show it.
+    fn wheel(&mut self, cx: &Cx) -> Result<()> {
+        let Some(w) = self.out.wheel.clone() else {
+            if let Some((_, l)) = self.wheel.take() {
+                self.drop_part(&l.visual);
+            }
+            return Ok(());
+        };
+        let (was, l) = match self.wheel.take() {
+            Some((was, l)) => (Some(was), l),
+            None => {
+                let l = cx.gfx.layer()?;
+                self.root.Children()?.InsertAtTop(&l.visual)?;
+                (None, l)
+            }
+        };
+        let r = px(w.r, cx.scale);
+        // The colours can change at any time, and it is not painted often.
+        if w.spin.is_none() || was.as_ref().is_none_or(|x| x.r != w.r || x.names != w.names || x.won != w.won) || l.stale() {
+            l.paint(w.r.w, w.r.h, cx.scale, |p| views::random::wheel(p, &cx.st.pal, &w))?;
+            l.visual.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+            l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
+        }
+        match w.spin {
+            Some((_, time, from)) if was.as_ref().is_some_and(|x| x.spin != w.spin) => play::spin(&l.visual.cast()?, from, w.angle, time)?,
+            // Under way.
+            Some(_) if was.is_some() => {}
+            _ => go(&l.visual, h!("RotationAngleInDegrees"), None, w.angle, None, Duration::ZERO)?,
+        }
+        self.wheel = Some((w, l));
         Ok(())
     }
 

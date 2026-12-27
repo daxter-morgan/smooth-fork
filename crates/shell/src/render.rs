@@ -112,6 +112,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.vpn, st.vpn_error) = (Default::default(), "ExpressVPN did not answer".into());
             What::Widget(Island::Vpn)
         }
+        "docker-many" | "docker-asleep" | "docker-empty" | "docker-missing" => {
+            use smooth_core::docker::Engine;
+            match name {
+                "docker-asleep" => st.docker.engine = Engine::Asleep,
+                "docker-empty" => st.docker.engine = Engine::Ready(vec![]),
+                "docker-missing" => st.docker.engine = Engine::Missing,
+                _ => {
+                    st.docker.error = "driver failed programming external connectivity: Bind for 0.0.0.0:8080 failed: port is already allocated".into();
+                    st.docker.sure = Some("b2".into());
+                    st.docker.busy.insert("d4".into());
+                }
+            }
+            What::Widget(Island::Docker)
+        }
         "marks-folder" => {
             st.marks.path = vec![0];
             What::Widget(Island::Bookmarks)
@@ -124,6 +138,65 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "marks-none" => {
             st.marks.all.clear();
             What::Widget(Island::Bookmarks)
+        }
+        n if n.starts_with("random-") => {
+            use smooth_core::chance::{landing, roll, Way};
+            let (tab, at) = n[7..].split_once('-').unwrap_or((&n[7..], ""));
+            // So many milliseconds after it began, or long ago.
+            if let Ok(ms) = at.parse() {
+                st.chance.began = Some((Instant::now() - Duration::from_millis(ms), Duration::from_secs(60)));
+            }
+            let mut x = 7u32;
+            let mut next = move || {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                x.rotate_left(16)
+            };
+            st.chance.seed = 77;
+            st.cfg.randomizer.tab = match tab {
+                "wheel" | "many" | "empty" => {
+                    let names: Vec<String> = match tab {
+                        "wheel" => ["Pizza", "Sushi", "Tacos", "Ramen", "Leftovers", "The new place"].map(String::from).to_vec(),
+                        "many" => (1..=40).map(|n| format!("Contestant {n}")).collect(),
+                        _ => vec![],
+                    };
+                    if !names.is_empty() && at != "new" {
+                        (st.chance.won, st.chance.to) = (Some(2), landing(names.len(), 2, 0.6, 0.0, 6));
+                    }
+                    st.cfg.randomizer.options = names;
+                    st.field = Some(Field::Choice);
+                    Way::Wheel
+                }
+                "dice" | "twelve" | "d20" => {
+                    (st.cfg.randomizer.dice, st.cfg.randomizer.sides) = match tab {
+                        "dice" => (5, 6),
+                        "twelve" => (12, 10),
+                        _ => (3, 20),
+                    };
+                    if at != "new" {
+                        st.chance.dice = roll(st.cfg.randomizer.dice, st.cfg.randomizer.sides, &mut next);
+                    }
+                    Way::Dice
+                }
+                "coin" => {
+                    (st.chance.was, st.chance.coin) = (true, Some(false));
+                    Way::Coin
+                }
+                "tarot" => {
+                    if at != "new" {
+                        st.chance.cards = crate::journal::pull(st, 3, &mut next);
+                    }
+                    Way::Tarot
+                }
+                "long" | "password" => {
+                    if tab == "long" {
+                        st.cfg.randomizer.password.length = 64;
+                    }
+                    st.chance.password = st.cfg.randomizer.password.make(&mut next);
+                    Way::Password
+                }
+                _ => return None,
+            };
+            What::Widget(Island::Randomizer)
         }
         "islands-parts" => {
             st.cfg.bar.order = vec![Island::System, Island::Status, Island::Pill, Island::Apps];
@@ -141,6 +214,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.order = [few, &[Island::Pill, Island::Apps]].concat();
             return Some(vec![]);
         }
+        "bar-left" | "bar-right" => {
+            st.cfg.bar.order = vec![Island::System, Island::Status, Island::Pill, Island::Apps];
+            st.cfg.bar.align = if name == "bar-left" { smooth_core::config::Side::Left } else { smooth_core::config::Side::Right };
+            return Some(vec![]);
+        }
         "bar-minimal" => {
             Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, View::Minimal));
             return Some(vec![]);
@@ -151,7 +229,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar-services" => {
-            st.cfg.bar.order = vec![Island::Cameras, Island::Twitch, Island::Youtube, Island::Vpn, Island::Status, Island::Pill, Island::Apps];
+            st.cfg.bar.order = vec![Island::Cameras, Island::Twitch, Island::Youtube, Island::Vpn, Island::Docker, Island::Status, Island::Pill, Island::Apps];
             return Some(vec![]);
         }
         "language-voice" => {
@@ -497,6 +575,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         for s in &out.sprites {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
+        if let Some(w) = &out.wheel {
+            // Somewhere on its way, if it turns.
+            let angle = w.spin.map_or(w.angle, |s| s.2 + (w.angle - s.2) * 0.4);
+            p.turned(w.r, angle, (1.0, 1.0), |p| views::random::wheel(p, &st.pal, w));
+        }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
@@ -581,10 +664,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         Island::Language,
         Island::Calm,
         Island::Bookmarks,
+        Island::Randomizer,
         Island::Cameras,
         Island::Twitch,
         Island::Youtube,
         Island::Vpn,
+        Island::Docker,
         Island::Startup,
         Island::Status,
         Island::Pill,
@@ -797,6 +882,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.tube.looked = os::util::now() - 5000;
     st.tube_new = st.tube.looked;
     st.vpn = (smooth_core::services::Vpn::On, "USA New Jersey 1".into());
+    let docked = r#"[{"Id":"a1","Names":["/shop-web-1"],"State":"running","Status":"Up 3 hours (healthy)","Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"}],
+        "Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"web","com.docker.compose.container-number":"1"}},
+        {"Id":"b2","Names":["/shop-db-1"],"State":"running","Status":"Up 3 hours","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db","com.docker.compose.container-number":"1"}},
+        {"Id":"c3","Names":["/notes"],"Image":"notes-server:2","State":"paused","Status":"Up 2 days (Paused)"},
+        {"Id":"d4","Names":["/an-old-experiment-with-a-rather-long-name"],"Image":"python:3.14","State":"exited","Status":"Exited (0) 5 weeks ago"}]"#;
+    st.docker.engine = smooth_core::docker::Engine::Ready(smooth_core::docker::containers(docked).unwrap_or_default());
     st.journal.day = day;
     st.journal.entry = smooth_core::journal::Entry::parse("# \n\nA long walk by the river before work. The first swallows are back, and the water was so still that they flew twice.\n\nCall Ola about the summer.\n\n## [x](2026-05-14_143208.wav)\n\nremember to ask about the tent and the big map");
     st.journal.seen = Some(String::new());
