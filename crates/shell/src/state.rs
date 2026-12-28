@@ -176,6 +176,125 @@ impl Chance {
         self.copied = false;
     }
 }
+/// What to do with the pet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PetDo {
+    /// Go to it, or look at its shadow if it has not been bought.
+    Choose(smooth_core::pet::Kind),
+    Buy(smooth_core::pet::Kind),
+    /// Into the stable. The first click only asks.
+    Stable(smooth_core::pet::Kind),
+    /// Out of it again.
+    Fetch(smooth_core::pet::Kind),
+    Earn,
+    /// The dish in this place of its menu.
+    Feed(usize),
+    Play,
+    /// In a game: now!
+    Press,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    Idle,
+    Eat(usize),
+    /// Shakes its head.
+    Shake,
+    Joy,
+}
+/// What flies up: coins that were earned, or a heart, from this far across the pet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pop {
+    Coins(u64),
+    Heart(f32),
+}
+pub struct Play {
+    pub game: smooth_core::pet::Game,
+    pub began: Instant,
+    /// The last click, in seconds since then, and whether it was right.
+    pub pressed: Option<(f32, bool)>,
+    /// When the pony frightens somebody, and whether it has begun.
+    pub scare: Option<(Instant, bool)>,
+}
+/// The pet as it is now. Only `home` is kept.
+pub struct Pet {
+    pub home: smooth_core::pet::Home,
+    /// One that is not out and is being looked at.
+    pub view: Option<smooth_core::pet::Kind>,
+    /// Whether the stable has been clicked once.
+    pub sure: bool,
+    /// Its clock: everything that moves by itself goes by it.
+    pub born: Instant,
+    pub doing: (Doing, Instant),
+    pub game: Option<Play>,
+    pub pops: Vec<(Instant, Pop)>,
+    /// What it says, and until when.
+    pub says: Option<(String, Instant)>,
+    /// Since when it has been moving on the bar.
+    pub lively: Option<Instant>,
+    /// Where the hand is that rubs it, when it last moved, and how far it went since the last heart.
+    pub hand: Option<f32>,
+    /// Where the pointer is on the panel while it is over the pet; a hand is painted there.
+    pub paw: Option<(f32, f32)>,
+    /// It does not stroll away from under a hand: since when it has been waiting, and for how long before that.
+    pub still: Option<Instant>,
+    pub waited: std::time::Duration,
+    pub stroked: Option<Instant>,
+    pub far: f32,
+    /// When it last spoke, and for how many seconds it keeps quiet if nothing is wrong.
+    pub spoke: Instant,
+    pub patience: u64,
+    /// Whether it has said anything since the start.
+    pub greeted: bool,
+    /// The next line, when all of them are tried one after the other.
+    pub line: usize,
+    /// Whether the fright has been tried.
+    pub scared: bool,
+}
+impl Default for Pet {
+    fn default() -> Self {
+        let now = Instant::now();
+        Pet {
+            home: Default::default(),
+            view: None,
+            sure: false,
+            born: now,
+            doing: (Doing::Idle, now),
+            game: None,
+            pops: vec![],
+            says: None,
+            lively: None,
+            hand: None,
+            paw: None,
+            still: None,
+            waited: Default::default(),
+            stroked: None,
+            far: 0.0,
+            spoke: now,
+            patience: 180,
+            greeted: false,
+            line: 0,
+            scared: false,
+        }
+    }
+}
+impl Pet {
+    /// Since when it has been frightening somebody, in seconds.
+    pub fn frightens(&self) -> Option<f32> {
+        self.game.as_ref()?.scare.filter(|s| s.1).map(|s| s.0.elapsed().as_secs_f32())
+    }
+    /// The eyes of the pony after the phone or the pen.
+    pub fn red_eyes(&self) -> bool {
+        self.home.who == smooth_core::pet::Kind::Pony && matches!(self.doing.0, Doing::Eat(1 | 2)) && self.doing.1.elapsed().as_secs_f32() < 12.0
+    }
+    /// The one the panel is about.
+    pub fn shown(&self) -> smooth_core::pet::Kind {
+        self.view.unwrap_or(self.home.who)
+    }
+    /// Seconds of its stroll. They stand still under a hand.
+    pub fn strolled(&self) -> f32 {
+        self.still.unwrap_or_else(Instant::now).saturating_duration_since(self.born).saturating_sub(self.waited).as_secs_f32()
+    }
+}
 /// How to move among the bookmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marking {
@@ -399,6 +518,8 @@ pub enum Slide {
     Calm,
     /// Of the password.
     Length,
+    /// The hand on the pet.
+    Rub,
     Brightness(isize),
     App(String),
     Seek,
@@ -503,6 +624,7 @@ pub enum Act {
     Serve(Serve),
     Marks(Marking),
     Random(Random),
+    Pet(PetDo),
     /// How often the next new one is to come.
     DueNew(Every),
     Mute,
@@ -608,6 +730,7 @@ impl Act {
             Act::Serve(..) => "Serve",
             Act::Marks(..) => "Marks",
             Act::Random(..) => "Random",
+            Act::Pet(..) => "Pet",
             Act::Mute => "Mute",
             Act::MuteApp(..) => "MuteApp",
             Act::Mode(..) => "Mode",
@@ -815,6 +938,7 @@ pub struct State {
     pub tongue: Tongue,
     pub marks: Marks,
     pub chance: Chance,
+    pub pet: Pet,
     pub twitch: Twitch,
     pub tube: smooth_core::services::Tube,
     pub tube_silent: bool,
@@ -922,6 +1046,7 @@ impl State {
             tongue: Tongue::default(),
             marks: Marks::default(),
             chance: Chance::default(),
+            pet: Pet::default(),
             twitch: Twitch::default(),
             tube: Default::default(),
             tube_silent: false,

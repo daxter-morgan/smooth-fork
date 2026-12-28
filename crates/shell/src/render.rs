@@ -126,6 +126,72 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Docker)
         }
+        // pet-<who>[-<what>[-<milliseconds>]]
+        n if n.starts_with("pet-") => {
+            use smooth_core::pet::{Game, Kind, Need};
+            let mut p = n[4..].split('-');
+            let who = p.next().unwrap_or("");
+            let who = Kind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(who)).unwrap_or_default();
+            let what = p.next().unwrap_or("");
+            let ago = |ms: u64| Instant::now() - Duration::from_millis(ms);
+            let ms: u64 = p.next().and_then(|t| t.parse().ok()).unwrap_or(1000);
+            st.pet.home.who = who;
+            st.pet.home.coins = 1480;
+            st.pet.home.owned = [true; 4];
+            st.pet.born = ago(ms);
+            st.pet.doing.1 = ago(60_000);
+            let later = Instant::now() + Duration::from_millis(4900);
+            match what {
+                "locked" => st.pet.home.owned = [false; 4],
+                // Three days ago, or long enough.
+                "stabled" | "rested" => {
+                    let days = if what == "rested" { 7 } else { 3 };
+                    st.pet.home.stable(who, smooth_platform::util::now() - days * 86400, smooth_core::pet::STAY);
+                    st.pet.view = Some(who);
+                }
+                "sure" => st.pet.sure = true,
+                "alone" => Kind::ALL.into_iter().filter(|k| *k != who).for_each(|k| st.pet.home.owned[k as usize] = false),
+                "scare" => st.pet.game = Some(Play { game: Game::new(who), began: Instant::now(), pressed: None, scare: Some((ago(ms), true)) }),
+                "pen" => st.pet.doing = (Doing::Eat(2), ago(ms)),
+                "hand" => (st.pet.paw, st.pet.still) = (Some((205.0, 235.0)), Some(Instant::now())),
+                "none" => {
+                    st.pet.home.owned = [false; 4];
+                    st.cfg.bar.order = vec![Island::Pet, Island::Status, Island::Pill, Island::Apps];
+                    return Some(vec![]);
+                }
+                "eat" => st.pet.doing = (Doing::Eat(1), ago(ms)),
+                "sad" => {
+                    st.pet.home.pass(1);
+                    st.pet.home.pass(20 * 3600);
+                    st.pet.says = Some((crate::pet::lines(who, crate::pet::Why::Want(Need::Food))[0].into(), later));
+                }
+                "rub" => {
+                    st.pet.stroked = Some(Instant::now());
+                    st.pet.paw = Some((225.0, 215.0));
+                    st.pet.pops = vec![(ago(300), Pop::Heart(0.3)), (ago(700), Pop::Heart(0.8))];
+                    st.pet.says = Some((crate::pet::lines(who, crate::pet::Why::Rubbed)[0].into(), later));
+                }
+                "hit" | "miss" | "play" => {
+                    let mut g = Game::new(who);
+                    let secs = ms as f32 / 1000.0;
+                    if what == "hit" && who == Kind::Bird {
+                        g.press(secs - secs % 2.0 + 0.84);
+                    }
+                    let pressed = if what == "play" { None } else { g.press(secs - 0.25).map(|h| (secs - 0.25, h)) };
+                    st.pet.game = Some(Play { game: g, began: ago(ms), pressed, scare: None });
+                }
+                "earn" => st.pet.pops = (0..5).map(|i| (ago(i * 170 + 40), Pop::Coins(1))).collect(),
+                "night" => st.now = st.day.at(23 * 60),
+                "bar" => {
+                    st.pet.lively = Some(ago(ms));
+                    st.cfg.bar.order = vec![Island::Pet, Island::Status, Island::Pill, Island::Apps];
+                    st.cfg.bar.set_view(Island::Pet, View::Expanded);
+                    return Some(vec![]);
+                }
+                _ => {}
+            }
+            What::Widget(Island::Pet)
+        }
         "marks-folder" => {
             st.marks.path = vec![0];
             What::Widget(Island::Bookmarks)
@@ -665,6 +731,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         Island::Calm,
         Island::Bookmarks,
         Island::Randomizer,
+        Island::Pet,
         Island::Cameras,
         Island::Twitch,
         Island::Youtube,

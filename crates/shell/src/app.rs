@@ -92,6 +92,10 @@ pub enum Tick {
     /// Who is live, and what is new?
     Twitch,
     Tube,
+    /// The next picture of the pet.
+    Pet,
+    /// What it said has been read.
+    Hush,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -113,6 +117,7 @@ pub struct Unsaved {
     pub screen: bool,
     pub well: bool,
     pub dues: bool,
+    pub pet: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -160,7 +165,7 @@ pub struct App {
     pub to: Services,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
-    pub dirty: u32,
+    pub dirty: u64,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
@@ -258,6 +263,11 @@ impl App {
         st.dues = keep::here().load("dues.dat");
         st.well = keep::here().load("wellness.dat");
         st.well.repair();
+        st.pet.home = keep::here().load("pet.dat");
+        st.pet.home.wake(util::now());
+        if crate::pet::open_house() {
+            st.pet.home.open_house();
+        }
         let open_stash;
         (st.stash, open_stash) = keep::here().stash();
         st.screen = store::load(&file("screen.json"));
@@ -360,6 +370,7 @@ impl App {
             a.at(t, now);
         }
         a.services();
+        a.look_after_pet();
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -456,7 +467,7 @@ impl App {
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
 
-    fn refresh(&mut self, dirty: u32) {
+    fn refresh(&mut self, dirty: u64) {
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).inspect_err(|e| log::warn(format!("painting failed: {e}"))).is_err();
@@ -553,7 +564,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         // These come all the time and say nothing.
-        if !matches!(t, Tick::Minute | Tick::Second | Tick::Stats | Tick::Agents) {
+        if !matches!(t, Tick::Minute | Tick::Second | Tick::Stats | Tick::Agents | Tick::Pet) {
             log::step(format!("time for {t:?}"));
         }
         match t {
@@ -565,6 +576,7 @@ impl App {
                 self.look_for_camera();
                 self.dues();
                 self.look_for_video();
+                self.pet_minute();
                 self.next_phrase();
                 self.tell();
                 self.dirty |= topic::CALM | topic::TONGUE;
@@ -574,6 +586,8 @@ impl App {
             Tick::Voice => self.played(),
             Tick::Calm => self.calm_over(),
             Tick::Chance => self.chance_tick(),
+            Tick::Pet => self.pet_tick(),
+            Tick::Hush => self.hush(),
             Tick::Twitch => self.twitch_tick(),
             Tick::Tube => self.tube_tick(),
             Tick::Second => {
@@ -1285,7 +1299,9 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        let count = on && self.st.cfg.pet.typing && self.st.cfg.bar.order.contains(&Island::Pet);
+        keys::COUNT.store(count, Relaxed);
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips || count) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1582,7 +1598,7 @@ impl App {
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
-        self.shown.tip = None;
+        (self.shown.tip, self.shown.speech) = (None, None);
         self.st.monitor = monitor;
         self.focus = None;
         self.set_field(None);
@@ -1605,7 +1621,7 @@ impl App {
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
         self.shown.panel = Some(Panel { what, monitor, from });
-        self.shown.tip = None;
+        (self.shown.tip, self.shown.speech) = (None, None);
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
@@ -1629,6 +1645,7 @@ impl App {
             What::Widget(Island::Docker) => self.open_docker(),
             What::Widget(Island::Bookmarks) => self.open_marks(),
             What::Widget(Island::Randomizer) => self.open_random(),
+            What::Widget(Island::Pet) => self.open_pet(),
             What::Widget(Island::Language) => self.look_for_voices(),
             What::Widget(Island::Journal) => {
                 self.st.now = util::local_now();
@@ -2105,7 +2122,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.pet.typing && c.bar.order.contains(&Island::Pet))
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2134,6 +2151,7 @@ impl App {
         }
         if was.bar.order != now.bar.order {
             self.services();
+            self.look_after_pet();
         }
         if was.services.camera_on_top != now.services.camera_on_top {
             os::webview::on_top(now.services.camera_on_top);
@@ -2172,6 +2190,9 @@ impl App {
         }
         if u.well {
             ok &= log::check("saving the wellness checks", keep::here().save("wellness.dat", &st.well)).is_some();
+        }
+        if u.pet && !crate::pet::open_house() {
+            ok &= log::check("saving the pet", keep::here().save("pet.dat", &st.pet.home)).is_some();
         }
         if u.dues {
             ok &= log::check("saving what comes round", keep::here().save("dues.dat", &st.dues)).is_some();

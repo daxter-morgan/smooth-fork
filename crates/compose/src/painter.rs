@@ -222,6 +222,11 @@ fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
 
+/// The way from `b` to `c` for a line that comes from `a` and goes on to `d`.
+fn bend(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) -> D2D1_BEZIER_SEGMENT {
+    D2D1_BEZIER_SEGMENT { point1: v2(b.0 + (c.0 - a.0) / 6.0, b.1 + (c.1 - a.1) / 6.0), point2: v2(c.0 - (d.0 - b.0) / 6.0, c.1 - (d.1 - b.1) / 6.0), point3: v2(c.0, c.1) }
+}
+
 impl<'a> Painter<'a> {
     pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, size: (f32, f32)) -> Self {
         unsafe {
@@ -303,6 +308,37 @@ impl<'a> Painter<'a> {
             },
             col,
         )
+    }
+    /// A shape without corners that goes through all of these points.
+    pub fn shape(&self, points: &[(f32, f32)], col: Color) {
+        let n = points.len();
+        if n < 3 {
+            return;
+        }
+        let at = |i: usize| points[i % n];
+        self.fill_path(
+            |s| unsafe {
+                s.BeginFigure(v2(at(0).0, at(0).1), D2D1_FIGURE_BEGIN_FILLED);
+                (0..n).for_each(|i| s.AddBezier(&bend(at(i + n - 1), at(i), at(i + 1), at(i + 2))));
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            },
+            col,
+        )
+    }
+    /// A line that bends through all of these points, with round ends.
+    pub fn line(&self, points: &[(f32, f32)], width: f32, col: Color) {
+        let n = points.len();
+        if n < 2 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            (0..n - 1).for_each(|i| s.AddBezier(&bend(points[i.saturating_sub(1)], points[i], points[i + 1], points[(i + 2).min(n - 1)])));
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
     }
     /// A slice of a cake; `from` and `to` as for an arc.
     pub fn sector(&self, x: f32, y: f32, radius: f32, from: f32, to: f32, col: Color) {

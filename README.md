@@ -12,7 +12,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, a randomizer, cameras, Twitch, YouTube, a VPN switch, Docker, AI plan limits, GitHub
+**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, a randomizer, a pet, cameras, Twitch, YouTube, a VPN switch, Docker, AI plan limits, GitHub
 activity, screen time, wallpaper, and a link to the apps that start with Windows. Open apps come first. After a line
 and an arrow come the pinned ones, hidden until you press the arrow; one that runs is always there. Drag islands and apps to reorder them. *Settings → Islands* sets how much each island
 shows, only its icon, the usual, or all details, and which parts it has in which order. Icons grow under the pointer, windows show live
@@ -39,6 +39,13 @@ tarot cards from the deck of the journal, and passwords. Every option has the sa
 cryptography. A password is made of what you allow, without look-alikes such as `1 l I |` and `0 O o` if you like. Copying it marks it so
 that clipboard histories leave it out, and Smooth forgets it when the panel closes. It is animated even if
 animations are off in Windows, unless you switch that off under *Settings → Islands*.
+
+The pet is a dog, a cat, a bird or a pony: Chewy, Luca, Mango or Miles. Only their shadows are there until you buy them. A pet gets hungry, bored and lonely with time, and says so in a
+bubble above the bar, or just makes a noise; nothing worse ever happens to it. All that you have are out on the meadow and need you, and the one you choose is seen on the bar.
+A pet can go to the stable, where it needs nothing; it stays for a week, and coming back costs half its price. Clicks
+earn Wuwabucks, which buy pets and food; rub it from side to side, and play its own game by clicking at the right moment, which pays well but makes it hungry. If you allow it, typing in any program earns too:
+Smooth then counts how many keys are pressed, and neither looks at which ones nor keeps anything but the number. It can be told to be
+quiet or to keep still under *Settings → Islands*.
 
 Services have islands of their own, and a page in the settings, *Services*:
 
@@ -153,7 +160,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.4.exe
+Get-FileHash .\Smooth-Setup-V1.5.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:

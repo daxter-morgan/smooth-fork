@@ -8,6 +8,7 @@ pub mod events;
 pub mod home;
 pub mod journal;
 pub mod menu;
+pub mod pet;
 pub mod quick;
 pub mod random;
 pub mod services;
@@ -26,39 +27,40 @@ use smooth_compose::painter::Shared;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
 pub mod topic {
-    pub const CLOCK: u32 = 1;
-    pub const MEDIA: u32 = 1 << 1;
-    pub const SOUND: u32 = 1 << 2;
-    pub const NET: u32 = 1 << 3;
-    pub const POWER: u32 = 1 << 4;
-    pub const STATS: u32 = 1 << 5;
-    pub const APPS: u32 = 1 << 6;
-    pub const ICONS: u32 = 1 << 7;
-    pub const NOTES: u32 = 1 << 8;
-    pub const TRAY: u32 = 1 << 9;
-    pub const WEATHER: u32 = 1 << 10;
-    pub const AGENDA: u32 = 1 << 11;
-    pub const LISTS: u32 = 1 << 12;
-    pub const TIMER: u32 = 1 << 13;
-    pub const SEARCH: u32 = 1 << 14;
-    pub const LIMITS: u32 = 1 << 15;
-    pub const GITHUB: u32 = 1 << 16;
-    pub const SCREEN: u32 = 1 << 17;
-    pub const WALL: u32 = 1 << 18;
-    pub const EDIT: u32 = 1 << 19;
-    pub const PRIVACY: u32 = 1 << 20;
-    pub const PILL: u32 = 1 << 21;
-    pub const VIEW: u32 = 1 << 22;
-    pub const UPDATE: u32 = 1 << 23;
-    pub const DISPLAY: u32 = 1 << 24;
-    pub const WELL: u32 = 1 << 25;
-    pub const JOURNAL: u32 = 1 << 26;
-    pub const CALM: u32 = 1 << 27;
-    pub const TONGUE: u32 = 1 << 28;
-    pub const SERVICES: u32 = 1 << 29;
-    pub const MARKS: u32 = 1 << 30;
-    pub const CHANCE: u32 = 1 << 31;
-    pub const ALL: u32 = u32::MAX;
+    pub const CLOCK: u64 = 1;
+    pub const MEDIA: u64 = 1 << 1;
+    pub const SOUND: u64 = 1 << 2;
+    pub const NET: u64 = 1 << 3;
+    pub const POWER: u64 = 1 << 4;
+    pub const STATS: u64 = 1 << 5;
+    pub const APPS: u64 = 1 << 6;
+    pub const ICONS: u64 = 1 << 7;
+    pub const NOTES: u64 = 1 << 8;
+    pub const TRAY: u64 = 1 << 9;
+    pub const WEATHER: u64 = 1 << 10;
+    pub const AGENDA: u64 = 1 << 11;
+    pub const LISTS: u64 = 1 << 12;
+    pub const TIMER: u64 = 1 << 13;
+    pub const SEARCH: u64 = 1 << 14;
+    pub const LIMITS: u64 = 1 << 15;
+    pub const GITHUB: u64 = 1 << 16;
+    pub const SCREEN: u64 = 1 << 17;
+    pub const WALL: u64 = 1 << 18;
+    pub const EDIT: u64 = 1 << 19;
+    pub const PRIVACY: u64 = 1 << 20;
+    pub const PILL: u64 = 1 << 21;
+    pub const VIEW: u64 = 1 << 22;
+    pub const UPDATE: u64 = 1 << 23;
+    pub const DISPLAY: u64 = 1 << 24;
+    pub const WELL: u64 = 1 << 25;
+    pub const JOURNAL: u64 = 1 << 26;
+    pub const CALM: u64 = 1 << 27;
+    pub const TONGUE: u64 = 1 << 28;
+    pub const SERVICES: u64 = 1 << 29;
+    pub const MARKS: u64 = 1 << 30;
+    pub const CHANCE: u64 = 1 << 31;
+    pub const PET: u64 = 1 << 32;
+    pub const ALL: u64 = u64::MAX;
 }
 
 /// What a surface is called, for those who cannot see it.
@@ -88,7 +90,7 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+pub fn topics(w: &What) -> u64 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
@@ -105,6 +107,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Bookmarks) => 0,
         What::Widget(I::Bookmarks) => MARKS | EDIT | VIEW,
         What::Island(I::Randomizer) => CHANCE,
+        What::Island(I::Pet) => PET,
+        What::Widget(I::Pet) => PET | VIEW | CLOCK,
         What::Widget(I::Randomizer) => CHANCE | EDIT | VIEW | ICONS,
         What::Island(I::Calm) => CALM,
         What::Widget(I::Calm) => CALM | VIEW,
@@ -215,6 +219,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(smooth_core::config::Island::Language) => tongue::size(st, sh, ctx),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::size(ctx),
         What::Widget(smooth_core::config::Island::Randomizer) => random::size(st, ctx),
+        What::Widget(smooth_core::config::Island::Pet) => pet::size(ctx),
         What::Widget(i) if i.service() => services::size(st, ctx, *i),
         What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
@@ -265,6 +270,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Widget(smooth_core::config::Island::Language) => tongue::draw(ui),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::draw(ui),
         What::Widget(smooth_core::config::Island::Randomizer) => random::draw(ui),
+        What::Widget(smooth_core::config::Island::Pet) => pet::draw(ui),
         What::Widget(i) if i.service() => services::draw(ui, *i),
         What::Widget(_) | What::System(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),

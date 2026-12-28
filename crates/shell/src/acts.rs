@@ -361,6 +361,7 @@ impl App {
             Act::Lesson(what) => self.lesson(what),
             Act::Serve(what) => self.serve(what),
             Act::Random(what) => self.random(what),
+            Act::Pet(what) => self.pet(what),
             Act::Marks(Marking::Into(i)) => self.go_to_marks(|p| p.push(i)),
             Act::Marks(Marking::Back) => self.go_to_marks(|p| p.truncate(p.len().saturating_sub(1))),
             Act::Mute => {

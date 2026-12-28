@@ -15,6 +15,7 @@ pub mod i18n;
 pub mod ics;
 pub mod journal;
 pub mod layout;
+pub mod pet;
 pub mod psyche;
 pub mod quickadd;
 pub mod release;

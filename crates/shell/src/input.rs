@@ -156,6 +156,9 @@ impl App {
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
                 self.slide(&s, r, thick, x);
+                if s == Slide::Rub {
+                    self.move_hand(n, r, (x, y));
+                }
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
@@ -217,6 +220,7 @@ impl App {
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        self.lay_hand(n, hit.and_then(|h| Some((h.1, h.2?))), at);
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
@@ -255,6 +259,24 @@ impl App {
             }
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
+    }
+
+    /// Over the pet the pointer is a hand.
+    fn lay_hand(&mut self, n: usize, over: Option<(Slot, Place)>, at: Option<(f32, f32)>) {
+        let pet = over.and_then(|(s, p)| self.screens[n].spot(s, p)).filter(|(s, _)| matches!(s.act, Act::Slide(Slide::Rub))).map(|(_, r)| r);
+        match (pet, at) {
+            (Some(r), Some(at)) => self.move_hand(n, r, at),
+            _ => self.lift_hand(),
+        }
+    }
+    /// It never leaves the pet while the button is held.
+    fn move_hand(&mut self, n: usize, r: Rect, (x, y): (f32, f32)) {
+        let panel = self.screens[n].surface(Slot::Pop).filter(|s| s.what == What::Widget(Island::Pet)).or_else(|| self.screens[n].surface(Slot::Bar(Island::Pet)));
+        let Some(o) = panel.map(|s| s.rect) else { return };
+        self.st.pet.paw = Some((x.clamp(r.x, r.right()) - o.x, y.clamp(r.y, r.bottom()) - o.y));
+        self.st.pet.still.get_or_insert_with(Instant::now);
+        win::no_cursor(true);
+        self.dirty |= topic::PET;
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
@@ -513,6 +535,7 @@ impl App {
             }
             Slide::Calm => self.calm_volume(v),
             Slide::Length => self.password_length(v),
+            Slide::Rub => self.stroke(v),
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
@@ -537,6 +560,9 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        if *s == Slide::Rub {
+            self.st.pet.hand = None;
+        }
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));

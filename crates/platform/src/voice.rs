@@ -137,6 +137,11 @@ pub fn play(path: Option<&Path>) -> bool {
     }
 }
 
+/// A sound that is in memory for good, as a WAV file.
+pub fn play_now(wav: &'static [u8]) -> bool {
+    unsafe { PlaySoundW(PCWSTR(wav.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) }.as_bool()
+}
+
 /// The recognisers of Windows for the language of the user. There is a newer kind too, but it works only for
 /// Windows itself.
 pub fn recognisers() -> Vec<ISpObjectToken> {

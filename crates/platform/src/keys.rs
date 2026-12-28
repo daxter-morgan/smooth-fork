@@ -37,10 +37,18 @@ pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
+/// Whether to count how many keys are pressed.
+pub static COUNT: AtomicBool = AtomicBool::new(false);
+/// How many it were since somebody asked. Which ones is not looked at and not kept.
+static PRESSED: AtomicU32 = AtomicU32::new(0);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
+/// How many keys were pressed since the last time.
+pub fn pressed() -> u32 {
+    PRESSED.swap(0, Relaxed)
+}
 /// Seconds since keys for a screenshot were pressed: Print Screen or Win+Shift+S.
 pub fn since_snip() -> Option<u64> {
     let t = SNIP.load(Relaxed);
@@ -246,6 +254,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                // One that is held down repeats itself, and programs can press keys too: neither is typing.
+                if down && COUNT.load(Relaxed) && !k.flags.contains(LLKHF_INJECTED) && GetAsyncKeyState(k.vkCode as i32) >= 0 {
+                    PRESSED.fetch_add(1, Relaxed);
+                }
                 let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;

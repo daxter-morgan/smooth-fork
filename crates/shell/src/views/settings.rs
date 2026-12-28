@@ -199,6 +199,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Calm => tr("Meditation"),
         Island::Bookmarks => tr("Bookmarks"),
         Island::Randomizer => tr("Randomizer"),
+        Island::Pet => tr("Pet"),
         Island::Cameras => tr("Cameras"),
         Island::Twitch => "Twitch",
         Island::Youtube => "YouTube",
@@ -354,6 +355,13 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Randomizer) {
                 l.section(tr("In the randomizer"));
                 l.toggle(tr("Animations"), tr("Even if they are off in Windows"), cfg.randomizer.animate, |c| c.randomizer.animate ^= true);
+            }
+            if cfg.bar.order.contains(&Island::Pet) {
+                l.section(tr("With the pet"));
+                l.toggle(tr("Let it talk"), tr("In a bubble above the bar, every few minutes and when it needs something"), cfg.pet.talk, |c| c.pet.talk ^= true);
+                l.toggle(tr("Let it move"), tr("Even if animations are off in Windows"), cfg.pet.animate, |c| c.pet.animate ^= true);
+                l.toggle(tr("Earn by typing"), tr("One Wuwabuck for six keys, in any program. Only their number is counted, never which ones"), cfg.pet.typing, |c| c.pet.typing ^= true);
+                l.toggle(tr("Rare surprises"), tr("The pony can be scary and loud, but hardly ever"), cfg.pet.fright, |c| c.pet.fright ^= true);
             }
             if cfg.bar.order.contains(&Island::Journal) {
                 l.section(tr("In the journal"));

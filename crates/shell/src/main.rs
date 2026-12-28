@@ -13,6 +13,7 @@ mod journal;
 mod keep;
 mod layout;
 mod overlay;
+mod pet;
 mod pick;
 mod practice;
 mod render;

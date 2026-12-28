@@ -2,6 +2,7 @@
 use crate::chance::RandomCfg;
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::pet::PetCfg;
 use crate::services::{Camera, Channel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -107,6 +108,8 @@ pub enum Island {
     Bookmarks,
     /// A wheel, dice, a coin, cards and passwords.
     Randomizer,
+    /// Somebody to look after.
+    Pet,
     /// Pages with cameras.
     Cameras,
     /// Who is live.
@@ -138,6 +141,7 @@ impl Island {
         Island::Calm,
         Island::Bookmarks,
         Island::Randomizer,
+        Island::Pet,
         Island::Cameras,
         Island::Twitch,
         Island::Youtube,
@@ -277,6 +281,7 @@ pub struct Config {
     pub language: LanguageCfg,
     pub calm: CalmCfg,
     pub randomizer: RandomCfg,
+    pub pet: PetCfg,
     pub services: ServicesCfg,
 }
 
@@ -456,6 +461,7 @@ pub struct Bar {
     pub calm_offered: bool,
     pub bookmarks_offered: bool,
     pub randomizer_offered: bool,
+    pub pet_offered: bool,
     /// All four of them.
     pub services_offered: bool,
     pub docker_offered: bool,
@@ -573,7 +579,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             align: Side::Center,
-            order: vec![System, Av, Startup, Wellness, Events, Journal, Language, Calm, Bookmarks, Randomizer, Status, Pill, Apps, Ai],
+            order: vec![System, Av, Startup, Wellness, Events, Journal, Language, Calm, Bookmarks, Randomizer, Pet, Status, Pill, Apps, Ai],
             metrics: vec![Metric::Cpu, Metric::Memory, Metric::Disk],
             av: self::Av::ALL.to_vec(),
             status: StatusPart::ALL.to_vec(),
@@ -597,6 +603,7 @@ impl Default for Bar {
             calm_offered: true,
             bookmarks_offered: true,
             randomizer_offered: true,
+            pet_offered: true,
             services_offered: true,
             docker_offered: true,
         }
@@ -748,6 +755,7 @@ impl Config {
             language: section(&t, "language"),
             calm: section(&t, "calm"),
             randomizer: section(&t, "randomizer"),
+            pet: section(&t, "pet"),
             services: section(&t, "services"),
         };
         c.repair();
@@ -763,6 +771,7 @@ impl Config {
             (Island::Calm, "calm_offered"),
             (Island::Bookmarks, "bookmarks_offered"),
             (Island::Randomizer, "randomizer_offered"),
+            (Island::Pet, "pet_offered"),
             (Island::Cameras, "services_offered"),
             (Island::Twitch, "services_offered"),
             (Island::Youtube, "services_offered"),
@@ -867,6 +876,7 @@ mod tests {
                 Island::Calm,
                 Island::Bookmarks,
                 Island::Randomizer,
+                Island::Pet,
                 Island::Cameras,
                 Island::Twitch,
                 Island::Youtube,
@@ -878,18 +888,19 @@ mod tests {
             ]
         );
         c.bar.order.retain(|i| {
-            !matches!(i, Island::Startup | Island::Av | Island::Wellness | Island::Events | Island::Journal | Island::Language | Island::Calm | Island::Bookmarks | Island::Randomizer) && !i.service()
+            !matches!(i, Island::Startup | Island::Av | Island::Wellness | Island::Events | Island::Journal | Island::Language | Island::Calm | Island::Bookmarks | Island::Randomizer | Island::Pet)
+                && !i.service()
         });
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "taken off, it stays off");
     }
     #[test]
     fn the_islands_of_the_computer_become_one() {
         use Metric::*;
-        let c = Config::parse("[bar]\norder = [\"github\", \"network\", \"cpu\", \"pill\", \"cpu\", \"apps\", \"memory\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\ndocker_offered = true\n");
+        let c = Config::parse("[bar]\norder = [\"github\", \"network\", \"cpu\", \"pill\", \"cpu\", \"apps\", \"memory\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\npet_offered = true\ndocker_offered = true\n");
         assert_eq!(c.bar.order, [Island::Github, Island::System, Island::Pill, Island::Apps, Island::Status]);
         assert_eq!(c.bar.metrics, [Network, Cpu, Memory]);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "once is enough");
-        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\ndocker_offered = true\n");
+        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\npet_offered = true\ndocker_offered = true\n");
         assert!(!c.bar.order.contains(&Island::System), "whoever had none gets none");
     }
     #[test]

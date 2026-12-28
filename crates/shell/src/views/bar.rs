@@ -1,5 +1,5 @@
 //! The bar: the islands and the pill at rest.
-use super::{av, calm, events, journal, services, tongue, wellness};
+use super::{av, calm, events, journal, pet, services, tongue, wellness};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -122,7 +122,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && ai_detail(st, i_much) == Detail::Rings).then(|| s.detail.clone());
         if i_much.mini && i != Island::Ai && !views(i).is_empty()
-            || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks | Island::Randomizer)
+            || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks | Island::Randomizer | Island::Pet)
         {
             s.tip = Some([s.label.as_str(), &s.detail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "));
         }
@@ -142,6 +142,7 @@ fn detail(st: &State, i: Island) -> String {
         Island::Github => format!("{} {}", contributions(st, 1), tr("today")),
         Island::Wellness => st.well.waiting().map_or(String::new(), |c| wellness::call(st, &c.kind)),
         Island::Journal => journal::sky(st),
+        Island::Pet => pet::mood(st).to_string(),
         Island::Events => events::next(st).map_or(String::new(), |d| format!("{}, {}", d.title, events::when(st, d))),
         _ => String::new(),
     }
@@ -214,6 +215,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Journal => w("Journal"),
         Island::Bookmarks => w("Bookmarks"),
         Island::Randomizer => w("Randomizer"),
+        Island::Pet => Some((st.pet.home.here().map_or(tr("Pet"), |k| k.name()).to_string(), Act::Toggle(What::Widget(i)))),
         Island::Startup => Some((tr("Startup apps").to_string(), Act::Url("ms-settings:startupapps".into()))),
         Island::Status | Island::Apps | Island::System | Island::Av | Island::Calm | Island::Language => None,
         Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn | Island::Docker => None,
@@ -890,6 +892,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if let Some(l) = super::random::last(st).filter(|_| much.full) {
                 f.gap(8.0);
                 f.text(&short(&l), 12.5, 400, c.dim);
+            }
+        }
+        Island::Pet => {
+            f.add(30.0, |ui, r| pet::small(ui, r.center(30.0, 30.0)));
+            let wants = st.pet.home.wants().is_some();
+            let calls = st.pet.home.calls().is_some();
+            if !much.tight {
+                f.gap(6.0);
+                f.text(st.pet.home.here().map_or(tr("Pet"), |k| k.name()), 13.0, 600, c.text);
+            }
+            if much.full {
+                f.gap(8.0);
+                f.text(pet::mood(st), 12.5, 400, if wants { c.warn } else { c.dim });
+                f.gap(10.0);
+                f.sized(&st.pet.home.coins.to_string(), "888", 12.5, 600, c.dim);
+                f.gap(4.0);
+                f.add(14.0, |ui, r| pet::coin(ui.p, r.cx(), r.cy(), 6.5));
+            }
+            // The others may want something too.
+            if calls && !(wants && much.full) {
+                f.gap(5.0);
+                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.warn));
             }
         }
         Island::Startup => {

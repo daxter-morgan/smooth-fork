@@ -64,6 +64,7 @@ pub enum Call {
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static NO_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -109,6 +110,15 @@ pub fn text_cursor(on: bool) {
     }
 }
 
+/// No pointer at all, where something else is painted in its place.
+pub fn no_cursor(on: bool) {
+    if NO_CURSOR.replace(on) != on {
+        unsafe {
+            SetCursor(if on { None } else { LoadCursorW(None, IDC_ARROW).ok() });
+        }
+    }
+}
+
 fn call_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
 }
@@ -144,6 +154,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, p.x, p.y));
             }
             WM_SETCURSOR => {
+                if NO_CURSOR.get() {
+                    SetCursor(None);
+                    return LRESULT(1);
+                }
                 if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
                     SetCursor(Some(c));
                 }
