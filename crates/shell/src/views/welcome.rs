@@ -27,6 +27,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             a.cut_top(h + 20.0);
             for (gl, t) in [
                 (g::KEYBOARD, tr("The Windows key opens Start and search")),
+                (g::LAYERS, tr("More islands wait under Settings → Islands")),
                 (g::SHIELD, tr("No account, no tracking, everything stays on this PC")),
                 (g::RESTART, tr("Quit at any time and your taskbar comes back")),
             ] {

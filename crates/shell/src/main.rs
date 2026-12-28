@@ -84,7 +84,7 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
+        "--install" => end(install::install((arg(1) == smooth_core::islands::OPTION).then(|| arg(2)))),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),

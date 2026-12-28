@@ -95,7 +95,7 @@ pub fn open_house() -> bool {
 
 impl App {
     fn pet_here(&self) -> bool {
-        self.st.cfg.bar.order.contains(&Island::Pet)
+        self.st.cfg.bar.has(Island::Pet)
     }
     fn pet_open(&self) -> bool {
         self.panel() == Some(&What::Widget(Island::Pet))
@@ -178,7 +178,7 @@ impl App {
         let open = self.pet_open();
         self.pay_typing();
         self.frighten(open);
-        let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here && s.island(Island::Pet).is_some());
+        let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here && s.in_sight(Island::Pet));
         if !open {
             self.lift_hand();
         }

@@ -7,4 +7,4 @@ where each is marked as public domain; here they are 300 pixels wide.
 
 Every `.jpg` in this folder is built into Smooth. The number in front only sorts them; the rest of the name is the name of the
 card, and `crates/core/src/cards.txt` has a meaning for each. To use other cards you do not have to build anything: see
-*Settings → Bar → In the journal → Deck of cards*.
+*Settings → General → Cards → Your own cards*.

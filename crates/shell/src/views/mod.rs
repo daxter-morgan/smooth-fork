@@ -86,10 +86,22 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Program(exe)) => st.app_name(exe),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
-        What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
+        What::Island(i) | What::Widget(i) => settings::name_of(&st.cfg.bar, *i),
     }
 }
 
+/// The same as `topics`, for a container that depends on what is in it.
+pub fn topics_now(st: &State, w: &What) -> u64 {
+    match w {
+        What::Island(smooth_core::config::Island::Container(id)) => {
+            let Some(b) = st.cfg.bar.container(*id) else { return 0 };
+            // Shut, it only tells whether somebody in it wants something.
+            let of = |i: &smooth_core::config::Island| if b.open || bar::may_call(*i) { topics(&What::Island(*i)) } else { 0 };
+            topic::VIEW | b.items.iter().map(of).fold(0, |a, b| a | b)
+        }
+        _ => topics(w),
+    }
+}
 pub fn topics(w: &What) -> u64 {
     use smooth_core::config::Island as I;
     use topic::*;
@@ -126,6 +138,8 @@ pub fn topics(w: &What) -> u64 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         // It always says the same.
         What::Island(I::Startup) => 0,
+        // See `topics_now`.
+        What::Island(I::Container(_)) => VIEW,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,

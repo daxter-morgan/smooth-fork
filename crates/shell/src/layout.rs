@@ -9,6 +9,8 @@ use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
+/// So many islands an open container shows before others have to leave the bar.
+const FEW: usize = 3;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
@@ -20,7 +22,10 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let wide = bar::expanded(st);
     (ctx.metrics, ctx.expanded, ctx.tight) = (st.cfg.bar.metrics.len(), wide.len(), false);
+    ctx.inside = st.cfg.bar.containers.iter().filter(|c| c.open).map(|c| c.items.len()).max().unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    let holder = |i: Island| st.cfg.bar.holder(i).map_or(i, |c| Island::Container(c.id));
+    let holds_system = |i: Island| i == Island::System || matches!(i, Island::Container(_)) && holder(Island::System) == i;
     // The apps take what the others leave.
     let n = st.tasks.len();
     let line = bar::divide(st);
@@ -31,25 +36,43 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
-        // Details go first, one island after the other.
-        if ctx.expanded > 0 {
-            ctx.expanded -= 1;
-            let less = wide[ctx.expanded];
-            let w = bar::size(st, sh, *ctx, less).0;
-            items.iter_mut().filter(|i| i.kind == less && i.kind != Island::Apps).for_each(|i| i.w = w);
-            continue;
-        }
-        // Then everyone draws in a little.
+        // Names go first, but not of those that are to show everything.
         if !ctx.tight {
             ctx.tight = true;
             items.iter_mut().filter(|i| i.kind != Island::Apps).for_each(|i| i.w = bar::size(st, sh, *ctx, i.kind).0);
             continue;
         }
-        // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
-        let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
+        // Then their details, one island after the other.
+        if ctx.expanded > 0 {
+            ctx.expanded -= 1;
+            let less = holder(wide[ctx.expanded]);
+            let w = bar::size(st, sh, *ctx, less).0;
+            items.iter_mut().filter(|i| i.kind == less && i.kind != Island::Apps).for_each(|i| i.w = w);
+            // That may have made room for the names again.
+            let loose = Ctx { tight: false, ..*ctx };
+            let named: Vec<_> = items.iter().map(|i| if i.kind == Island::Apps { 0.0 } else { bar::size(st, sh, loose, i.kind).0 }).collect();
+            let others: f32 = items.iter().zip(&named).filter(|x| x.0.kind != Island::Apps).map(|x| x.1 + GAP).sum();
+            let room = ctx.w - MARGIN * 2.0 - others;
+            if room >= least && fit_apps(n, bar::SLOT, least, room) >= n.min(4) {
+                ctx.tight = false;
+                items.iter_mut().zip(named).for_each(|(i, w)| i.w = w);
+            }
+            continue;
+        }
+        // Containers show a few islands at a time, and the others stay on the bar as long as there are three.
+        let boxed = |i: Island| matches!(i, Island::Container(_));
+        let alone = items.iter().all(|i| i.kind.fixed() || boxed(i.kind));
+        if ctx.inside > if alone { 1 } else { FEW } {
+            ctx.inside -= 1;
+            items.iter_mut().filter(|i| boxed(i.kind)).for_each(|i| i.w = bar::size(st, sh, *ctx, i.kind).0);
+            continue;
+        }
+        // Too tight: apps matter more than the widgets, and those furthest from the pill go first. Containers go
+        // last, or nobody could shut them again.
+        let far = |i: &Item<Island>| (!boxed(i.kind), order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid));
         let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
         // The system island gets shorter first.
-        if out == Island::System && ctx.metrics > 1 {
+        if holds_system(out) && ctx.metrics > 1 {
             ctx.metrics -= 1;
             let w = bar::size(st, sh, *ctx, out).0;
             items.iter_mut().filter(|i| i.kind == out).for_each(|i| i.w = w);
@@ -115,7 +138,7 @@ mod tests {
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
-        (Ctx { apps: 0, metrics: 4, expanded: 0, tight: false, monitor: 0, w, h }, State::new(Default::default(), look))
+        (Ctx { apps: 0, metrics: 4, expanded: 0, inside: 0, tight: false, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -159,6 +182,23 @@ mod tests {
         }
     }
     #[test]
+    fn start_opens_above_its_button() {
+        for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (1280.0, 600.0)] {
+            for edge in [Edge::Bottom, Edge::Top] {
+                let (ctx, mut st) = screen(w, h);
+                st.cfg.bar.edge = edge;
+                let y = if edge == Edge::Bottom { h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 } - 16.0;
+                for x in [20.0, w / 2.0, w - 60.0] {
+                    let from = rect(x, y, 36.0, 32.0);
+                    let r = above(&st, ctx, from, crate::views::size(&st, &shared(), ctx, &crate::state::What::Start), 10.0);
+                    assert!(r.x <= from.x && r.right() >= from.right(), "{r:?} over {from:?}");
+                    assert!(r.y >= MARGIN && r.bottom() <= h - MARGIN, "{r:?} on {w}x{h}");
+                    assert!(if edge == Edge::Bottom { r.bottom() <= from.y } else { r.y >= from.bottom() }, "{r:?} covers {from:?}");
+                }
+            }
+        }
+    }
+    #[test]
     fn a_full_bar_gives_up_widgets_before_apps() {
         let sh = shared();
         let mut st = screen(0.0, 0.0).1;
@@ -172,6 +212,34 @@ mod tests {
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
         }
+    }
+    #[test]
+    fn an_open_container_never_leaves_and_shows_what_fits() {
+        let sh = shared();
+        let mut st = screen(0.0, 0.0).1;
+        st.cfg.bar.order = vec![Island::Github, Island::Status, Island::Pill, Island::Apps];
+        let id = st.cfg.bar.add_container("Everything".into());
+        let who = Island::Container(id);
+        let all: Vec<_> = Island::ALL.iter().copied().filter(|i| i.loose() && *i != Island::Github).collect();
+        all.iter().for_each(|i| st.cfg.bar.stow(id, *i));
+        let look = |st: &State, w: f32| {
+            let mut ctx = screen(w, 900.0).0;
+            let v = islands(st, &sh, &mut ctx, None);
+            assert!(v.iter().all(|x| x.1.x >= 0.0 && x.1.right() <= w), "{v:?} on {w}");
+            (v.iter().find(|x| x.0 == who).map(|x| x.1.w), ctx.inside, v.iter().any(|x| x.0 == Island::Github))
+        };
+        let (mut seen, mut wide) = (vec![], 0.0f32);
+        for w in [1080.0, 1366.0, 1920.0, 2560.0, 8000.0] {
+            let (there, n, _) = look(&st, w);
+            assert!(there.is_some() && n >= 1, "on {w}");
+            seen.push(n);
+            wide = there.unwrap();
+        }
+        assert!(seen.is_sorted() && *seen.last().unwrap() == all.len(), "{seen:?}");
+        assert!(look(&st, 1920.0).2, "the others stay too");
+        st.cfg.bar.container_mut(id).unwrap().open = false;
+        let shut = look(&st, 1920.0);
+        assert!(shut.0.unwrap() < 200.0 && wide > 1500.0 && shut.2, "{shut:?}");
     }
     #[test]
     fn details_go_one_island_after_the_other() {
@@ -194,6 +262,37 @@ mod tests {
         for i in [Island::System, Island::Status] {
             st.cfg.bar.set_view(i, View::Minimal);
             assert!(width(&st, 3000.0, i) < usual[usize::from(i == Island::Status)]);
+        }
+    }
+    #[test]
+    fn every_view_makes_a_difference() {
+        use smooth_core::config::{Deck, View};
+        let sh = shared();
+        // With plenty to show, without anything at all, and without the cards.
+        let mut plain = screen(0.0, 0.0).1;
+        plain.cfg.general.cards = Deck::None;
+        plain.cfg.journal.word = false;
+        for (name, mut st) in [("full", crate::render::demo(true, None, None)), ("empty", screen(0.0, 0.0).1), ("plain", plain)] {
+            let id = st.cfg.bar.add_container("Things".into());
+            st.cfg.bar.stow(id, Island::Calm);
+            st.cfg.bar.container_mut(id).unwrap().open = false;
+            for i in Island::ALL.iter().copied().filter(|i| *i != Island::Calm).chain([Island::Container(id), Island::Calm]) {
+                if i == Island::Calm {
+                    st.cfg.bar.drop_container(id);
+                }
+                st.cfg.bar.order = vec![i, Island::Pill, Island::Apps];
+                let widths: Vec<f32> = bar::views(i)
+                    .iter()
+                    .map(|v| {
+                        st.cfg.bar.views.clear();
+                        st.cfg.bar.set_view(i, *v);
+                        let mut ctx = screen(6000.0, 900.0).0;
+                        ctx.expanded = usize::from(*v == View::Expanded);
+                        bar::size(&st, &sh, ctx, i).0
+                    })
+                    .collect();
+                assert!(widths.windows(2).all(|w| w[1] >= w[0] + 12.0), "{name}: {i:?} {widths:?}");
+            }
         }
     }
     #[test]

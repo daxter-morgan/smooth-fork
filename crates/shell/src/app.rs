@@ -515,7 +515,7 @@ impl App {
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let looked_at = matches!(self.panel(), Some(What::System(_)));
-        let stats = looked_at || bar && self.st.cfg.bar.order.contains(&Island::System);
+        let stats = looked_at || bar && self.st.cfg.bar.in_sight(Island::System);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -577,6 +577,9 @@ impl App {
                 self.dues();
                 self.look_for_video();
                 self.pet_minute();
+                if self.st.journal.daily_on != Some(self.st.today()) {
+                    self.daily_card();
+                }
                 self.next_phrase();
                 self.tell();
                 self.dirty |= topic::CALM | topic::TONGUE;
@@ -699,7 +702,7 @@ impl App {
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.cfg.bar.has(Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -1299,7 +1302,7 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        let count = on && self.st.cfg.pet.typing && self.st.cfg.bar.order.contains(&Island::Pet);
+        let count = on && self.st.cfg.pet.typing && self.st.cfg.bar.has(Island::Pet);
         keys::COUNT.store(count, Relaxed);
         if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips || count) {
             keys::start(self.link.post(Msg::Key));
@@ -1582,17 +1585,11 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
-        let island = match &what {
-            What::Widget(i) => *i,
-            What::System(_) => Island::System,
-            What::Av(_) => Island::Av,
-            What::Weather | What::Quick(_) => Island::Status,
-            What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
-        };
+        let island = crate::overlay::home(&what);
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            s.island(island).or_else(|| s.island(Island::Pill))
+            let start = if what == What::Start { s.start() } else { None };
+            start.or_else(|| s.island(island)).or_else(|| s.island(Island::Pill))
         });
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
@@ -1693,11 +1690,15 @@ impl App {
                     (Field::Font, &c.look.font),
                     (Field::Github, &c.feeds.github),
                     (Field::Folder, &c.journal.folder),
-                    (Field::Deck, &c.journal.deck),
+                    (Field::Deck, c.deck()),
                     (Field::TwitchId, &c.services.twitch_id),
                 ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                for b in &c.bar.containers {
+                    self.st.drafts.insert(Field::Box(b.id), TextBox::new(&b.name));
+                }
+                self.st.box_edit = None;
                 self.look_for_whisper();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
@@ -1758,7 +1759,7 @@ impl App {
     }
     /// Is a video playing? The answer goes to `wellness`, which looks at the clock once a minute this way.
     fn look_for_video(&mut self) {
-        if self.st.cfg.bar.order.contains(&Island::Wellness) {
+        if self.st.cfg.bar.has(Island::Wellness) {
             let post = self.link.post(Msg::Watching);
             util::thread("video", move || post(media::watching()));
         }
@@ -1785,10 +1786,7 @@ impl App {
     }
     /// A message that leads to the panel of an island.
     pub fn say_from(&mut self, title: &str, body: &str, i: Island) {
-        self.say(title, body);
-        if let Some(t) = &mut self.st.toast {
-            t.to = To::Island(i);
-        }
+        self.remark(title, body, To::Island(i));
     }
     fn look_for_camera(&mut self) {
         let there = os::camera::state();
@@ -1856,7 +1854,8 @@ impl App {
     fn notes(&mut self, e: notify::Event) {
         match e {
             notify::Event::Denied => self.st.notes_denied = true,
-            notify::Event::All(v, new) => {
+            notify::Event::All(mut v, new) => {
+                v.retain(|n| !self.st.hushed(&n.aumid));
                 self.st.notes_denied = false;
                 self.st.notes = v;
                 // Pictures of people go when their messages do.
@@ -1880,11 +1879,8 @@ impl App {
         let text = format!("{}\n{}", n.title, n.body);
         let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
         self.said = (text, Instant::now());
-        if again || self.told_by_shot(&n.aumid) {
-            return;
-        }
-        // The island of the VPN shows this already.
-        if self.st.cfg.bar.order.contains(&Island::Vpn) && smooth_core::services::from_vpn(&n.aumid) {
+        // The island of the VPN shows already what that one has to say.
+        if again || self.told_by_shot(&n.aumid) || self.st.hushed(&n.aumid) {
             return;
         }
         // The agents of T3 Code are told about by `agents`, which knows the thread.
@@ -1897,6 +1893,10 @@ impl App {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.expire_codes();
+                // It waits among what was copied.
+                if self.st.cfg.alerts.do_not_disturb {
+                    return;
+                }
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
                 return;
@@ -1917,12 +1917,22 @@ impl App {
             self.after(Tick::Codes, s.max(1) as u64 * 1000);
         }
     }
-    /// A message of our own.
+    fn own(&self, title: &str, body: &str, to: To) -> Toast {
+        let note = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None };
+        Toast { note, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to }
+    }
+    /// The answer to something the user has just done. Everything else goes through `remark`.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        self.st.toast = Some(self.own(title, body, To::Sender));
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
+    }
+    /// A message of our own that nobody asked for. There is none while the user wants quiet.
+    pub fn remark(&mut self, title: &str, body: &str, to: To) {
+        if self.st.unasked(self.own(title, body, to)) {
+            crate::uia::announce(self, &format!("{title} {body}"));
+            self.dirty |= topic::NOTES;
+        }
     }
     fn tray(&mut self, e: tray::Event) {
         match e {
@@ -2027,12 +2037,11 @@ impl App {
     }
     /// A word about a version; a click on it shows more.
     fn say_update(&mut self, title: &str, body: &str) {
-        self.say(title, body);
-        if let Some(t) = &mut self.st.toast {
-            if UPDATES {
-                t.to = To::Update;
-            }
-            t.until += Duration::from_secs(6);
+        let mut t = self.own(title, body, if UPDATES { To::Update } else { To::Sender });
+        t.until += Duration::from_secs(6);
+        if self.st.unasked(t) {
+            crate::uia::announce(self, &format!("{title} {body}"));
+            self.dirty |= topic::NOTES;
         }
     }
     pub fn look_for_update(&mut self) {
@@ -2085,7 +2094,7 @@ impl App {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
         let len = smooth_core::date::exact(t.total);
-        self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
+        self.remark(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len, To::Sender);
         self.dirty |= topic::TIMER;
     }
 
@@ -2122,7 +2131,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.pet.typing && c.bar.order.contains(&Island::Pet))
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.pet.typing && c.bar.has(Island::Pet))
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2149,7 +2158,14 @@ impl App {
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
-        if was.bar.order != now.bar.order {
+        if now.alerts.do_not_disturb && !was.alerts.do_not_disturb {
+            self.st.be_quiet();
+            self.hush();
+        }
+        if was.services.vpn_hush != now.services.vpn_hush {
+            self.hush_vpn();
+        }
+        if was.bar.order != now.bar.order || was.bar.containers != now.bar.containers {
             self.services();
             self.look_after_pet();
         }
@@ -2159,6 +2175,15 @@ impl App {
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             self.later(Tick::Github, 0);
+        }
+        if was.general.cards != now.general.cards || was.journal != now.journal {
+            self.st.journal.card = crate::journal::card(&self.st);
+            self.daily_card();
+            self.st.chance.wipe();
+            if was.general.cards != now.general.cards {
+                self.st.drafts.insert(Field::Deck, TextBox::new(now.deck()));
+            }
+            self.dirty |= topic::JOURNAL | topic::CHANCE | topic::EDIT;
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();

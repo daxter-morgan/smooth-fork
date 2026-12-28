@@ -77,12 +77,12 @@ impl Much {
     fn of(st: &State, ctx: Ctx, i: Island) -> Much {
         let v = st.cfg.bar.view(i);
         let room = v == View::Expanded && expanded(st).iter().position(|x| *x == i).is_some_and(|n| n < ctx.expanded);
-        Much { mini: v == View::Minimal, full: room, tight: ctx.tight || v == View::Minimal }
+        Much { mini: v == View::Minimal, full: room, tight: ctx.tight && !room || v == View::Minimal }
     }
 }
 /// The islands that are to show everything, the nearest to the pill first. The others are the first to give way.
 pub fn expanded(st: &State) -> Vec<Island> {
-    let order = &st.cfg.bar.order;
+    let order: Vec<Island> = st.cfg.bar.all().filter(|i| st.cfg.bar.in_sight(*i)).collect();
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut v: Vec<(usize, Island)> = order.iter().enumerate().filter(|x| st.cfg.bar.view(*x.1) == View::Expanded).map(|(n, i)| (n.abs_diff(mid), *i)).collect();
     v.sort_by_key(|x| x.0);
@@ -95,6 +95,21 @@ pub fn views(i: Island) -> &'static [View] {
         Island::Startup | Island::Bookmarks => &[View::Minimal, View::Standard],
         _ => &[View::Minimal, View::Standard, View::Expanded],
     }
+}
+
+/// Why an island shows less than was chosen for it, if it does.
+pub fn cramped(st: &State, ctx: Ctx, i: Island) -> &'static str {
+    let much = Much::of(st, ctx, i);
+    match st.cfg.bar.view(i) {
+        _ if !st.cfg.bar.in_sight(i) => "",
+        View::Expanded if !much.full => tr("No room for all details on this bar right now"),
+        View::Standard if much.tight && names(i) => tr("No room for its name on this bar right now"),
+        _ => "",
+    }
+}
+/// Those that leave out words when it gets tight.
+fn names(i: Island) -> bool {
+    !matches!(i, Island::Status | Island::System | Island::Av | Island::Ai | Island::Github | Island::ScreenTime | Island::Container(_))
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
@@ -110,24 +125,135 @@ fn pill_height(st: &State) -> f32 {
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
-    let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
+    let (st, ctx, c, a) = (ui.st, ui.ctx, ui.c, ui.p.area());
     let sh = ui.p.shared();
+    button(ui, i, a);
+    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h: a.h, tips: Much::of(st, ctx, i).mini }, st, ctx, i);
+}
+/// All of an island is one button, if it has no parts.
+fn button(ui: &mut Ui, i: Island, a: Rect) {
+    let (st, ctx) = (ui.st, ui.ctx);
     let i_much = Much::of(st, ctx, i);
     if let Some(whole) = whole(st, i) {
-        let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && ai_detail(st, i_much) == Detail::Rings).then(|| s.detail.clone());
+        s.tip = (i == Island::Ai && ai_detail(i_much) == Detail::Rings).then(|| s.detail.clone());
         if i_much.mini && i != Island::Ai && !views(i).is_empty()
             || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks | Island::Randomizer | Island::Pet)
         {
             s.tip = Some([s.label.as_str(), &s.detail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "));
         }
     }
-    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h, tips: i_much.mini }, st, ctx, i);
+}
+/// Those that may want something while nobody sees them.
+pub fn may_call(i: Island) -> bool {
+    matches!(i, Island::Pet | Island::Wellness)
+}
+fn calls(st: &State, i: Island) -> bool {
+    match i {
+        Island::Pet => st.pet.home.calls().is_some(),
+        Island::Wellness => st.well.waiting().is_some(),
+        _ => false,
+    }
+}
+/// The name of a container, and beside it what is in it if it is open.
+fn container(f: &mut Flow, st: &State, ctx: Ctx, id: u16) {
+    let Some(b) = st.cfg.bar.container(id) else { return };
+    let (c, who) = (f.c, Island::Container(id));
+    let much = Much::of(st, ctx, who);
+    let name = super::settings::name_of(&st.cfg.bar, who);
+    let from = f.x;
+    f.gap(5.0);
+    let detail = format!("{}, {}", if b.open { tr("open") } else { tr("closed") }, b.items.len());
+    chunk(f, &name, detail, Act::Box(BoxDo::Toggle(id)), &mut |f| {
+        f.icon(g::LAYERS, 15.0, if b.open { c.accent } else { c.dim });
+        if !much.mini {
+            f.gap(7.0);
+            f.text(&short(&name), 13.0, 600, c.text);
+        }
+        if much.full {
+            f.gap(8.0);
+            match b.open {
+                true => f.text(&b.items.len().to_string(), 12.5, 400, c.dim),
+                // What waits inside.
+                false => b.items.iter().for_each(|i| sign(f, *i)),
+            }
+        }
+        if !b.open && b.items.iter().any(|i| calls(st, *i)) {
+            f.gap(6.0);
+            f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.warn));
+        }
+        f.gap(5.0);
+        f.icon(if b.open { g::LEFT } else { g::RIGHT }, 10.0, c.dim);
+    });
+    let first = st.boxes.get(&id).copied().filter(|n| *n < b.items.len()).unwrap_or(0);
+    let (inside, tips) = (if b.open { ctx.inside } else { 0 }, f.tips);
+    let head = rect(from, 0.0, f.x - from, f.h);
+    for (n, i) in b.items.iter().enumerate() {
+        if n < first || n - first >= inside {
+            if let Some(ui) = &mut f.ui {
+                ui.out.isles.push((*i, head, false));
+            }
+            continue;
+        }
+        line(f);
+        let r = rect(f.x, 0.0, size(st, f.sh, ctx, *i).0, f.h);
+        if let Some(ui) = &mut f.ui {
+            ui.out.isles.push((*i, r, true));
+            button(ui, *i, r.inset(2.0, 4.0));
+        }
+        f.tips = Much::of(st, ctx, *i).mini;
+        island(f, st, ctx, *i);
+        f.x = r.right();
+    }
+    f.tips = tips;
+    let hidden = b.items.len().saturating_sub(inside);
+    if b.open && hidden > 0 {
+        line(f);
+        let next = if first + inside < b.items.len() { first + inside } else { 0 };
+        chunk(f, tr("More islands"), hidden.to_string(), Act::Box(BoxDo::Page(id, next)), &mut |f| {
+            f.text(&format!("+{hidden}"), 12.5, 600, c.dim);
+            f.gap(3.0);
+            f.icon(g::RIGHT, 10.0, c.dim);
+        });
+    }
+    f.gap(5.0);
+}
+/// An island as one small picture.
+fn sign(f: &mut Flow, i: Island) {
+    let c = f.c;
+    let glyph = match i {
+        Island::Pet => return f.add(24.0, |ui, r| pet::small(ui, r.center(24.0, 24.0))),
+        Island::Randomizer => return f.add(20.0, |ui, r| die(ui, r)),
+        Island::System => g::CPU,
+        Island::Av => g::HEADPHONES,
+        Island::Wellness => g::HEART,
+        Island::Events => g::CALENDAR,
+        Island::Journal => g::JOURNAL,
+        Island::Language => g::LANGUAGE,
+        Island::Calm => g::MOON,
+        Island::Bookmarks => g::STAR,
+        Island::Ai => g::BOLT,
+        Island::Github => g::CODE,
+        Island::ScreenTime => g::SCREEN,
+        Island::Wallpaper => g::PICTURE,
+        Island::Startup => g::APPS,
+        i => services::glyph(i),
+    };
+    f.add(20.0, |ui, r| ui.p.icon(glyph, r, 13.0, c.dim));
+}
+fn die(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    ui.p.turned(r.center(14.0, 14.0), -12.0, (1.0, 1.0), |p| super::random::die(p, &Palette { accent: c.dim, on_accent: c.solid, ..c }, 6, 5, false));
+}
+
+/// Between two islands in a container.
+fn line(f: &mut Flow) {
+    let c = f.c;
+    f.add(5.0, |ui, r| ui.p.fill(r.center(1.5, 20.0), 0.75, c.track));
 }
 
 /// What an island says, in words.
@@ -217,7 +343,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Randomizer => w("Randomizer"),
         Island::Pet => Some((st.pet.home.here().map_or(tr("Pet"), |k| k.name()).to_string(), Act::Toggle(What::Widget(i)))),
         Island::Startup => Some((tr("Startup apps").to_string(), Act::Url("ms-settings:startupapps".into()))),
-        Island::Status | Island::Apps | Island::System | Island::Av | Island::Calm | Island::Language => None,
+        Island::Status | Island::Apps | Island::System | Island::Av | Island::Calm | Island::Language | Island::Container(_) => None,
         Island::Cameras | Island::Twitch | Island::Youtube | Island::Vpn | Island::Docker => None,
     }
 }
@@ -352,13 +478,9 @@ fn metric(f: &mut Flow, st: &State, m: Metric, much: Much) {
             name(f);
             f.sized(&percent(v), "88%", 13.0, 600, c.text);
             f.gap(8.0);
-            f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-                while h.len() < 30 {
-                    h.insert(0, 0.0);
-                }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
-            });
+            // Twice as long a look back, if there is room for it.
+            let n = if much.full { 60 } else { 30 };
+            f.add(if much.full { 104.0 } else { 52.0 }, |ui, r| line_of(ui, r, st.cpu.iter().copied().collect(), n, load_color(&c, v)));
         }
         Metric::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
@@ -385,8 +507,24 @@ fn metric(f: &mut Flow, st: &State, m: Metric, much: Much) {
                 f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
+            if much.full {
+                f.gap(9.0);
+                f.add(80.0, |ui, r| {
+                    let all: Vec<f32> = st.traffic.iter().map(|t| t.0 + t.1).collect();
+                    let peak = all.iter().copied().fold(64.0 * 1024.0, f32::max);
+                    line_of(ui, r, all.iter().map(|x| x / peak).collect(), 60, c.accent)
+                });
+            }
         }
     }
+}
+
+/// How something went lately: the last `n` numbers, 0–1.
+fn line_of(ui: &mut Ui, r: Rect, mut h: Vec<f32>, n: usize, col: Color) {
+    while h.len() < n {
+        h.insert(0, 0.0);
+    }
+    ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - n..], 1.6, col, true);
 }
 
 /// Names of the user's own can be of any length.
@@ -450,9 +588,9 @@ fn service(f: &mut Flow, st: &State, much: Much, i: Island) {
             f.gap(7.0);
             f.text(name, 13.0, 600, c.text);
         }
-        if much.full && !words.is_empty() {
+        if much.full {
             f.gap(7.0);
-            return f.text(&within(&words, 40), 12.5, 400, if i == Island::Vpn { col } else { c.dim });
+            return f.text(&within(&services::more(st, i, &words), 52), 12.5, 400, if i == Island::Vpn { col } else { c.dim });
         }
         for (n, col) in [(on, if i == Island::Docker { col } else { c.bad }), (new, c.accent)].into_iter().filter(|x| x.0 > 0) {
             f.gap(6.0);
@@ -482,12 +620,11 @@ fn contributions(st: &State, days: i64) -> u32 {
     let day = Date::of(st.now);
     (0..days).filter_map(|i| st.github.iter().find(|d| d.0 == day.add(-i))).map(|d| d.2).sum()
 }
-/// The view of the island goes before what the page of the limits says.
-fn ai_detail(st: &State, much: Much) -> Detail {
+fn ai_detail(much: Much) -> Detail {
     match much {
         Much { mini: true, .. } => Detail::Rings,
         Much { full: true, .. } => Detail::Names,
-        _ => st.cfg.ai.detail,
+        _ => Detail::Numbers,
     }
 }
 /// One part of the island with the clock.
@@ -514,7 +651,7 @@ fn status(f: &mut Flow, st: &State, much: Much, p: StatusPart) {
             let now = format!("{net}, {}", percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 // The audio and video island shows who listens and looks. Without it this is the only place.
-                let there = |p: Av| st.cfg.bar.order.contains(&Island::Av) && st.cfg.bar.av.contains(&p);
+                let there = |p: Av| st.cfg.bar.has(Island::Av) && st.cfg.bar.av.contains(&p);
                 if !there(Av::Input) && !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
@@ -560,6 +697,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Container(id) => return container(f, st, ctx, id),
         Island::Status => {
             f.gap(6.0);
             for p in &st.cfg.bar.status {
@@ -589,13 +727,33 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(7.0);
                     f.text(&if on { short(&name) } else { tr("Meditation").to_string() }, 13.0, 600, c.text);
                 }
-                if let Some(n) = calm::left(st) {
-                    f.gap(6.0);
-                    if much.full {
-                        f.text(tr("left"), 12.5, 400, c.dim);
-                        f.gap(4.0);
-                    }
+                let (left, cfg) = (calm::left(st), &st.cfg.calm);
+                if much.full && !on {
+                    // What the button next to it is going to play.
+                    f.gap(7.0);
+                    f.text(&short(&name), 12.5, 400, c.dim);
+                }
+                if let (true, Some(n)) = (much.full, left) {
+                    f.gap(9.0);
+                    f.add(60.0, |ui, r| {
+                        let r = r.center(60.0, 5.0);
+                        ui.p.fill(r, 2.5, c.track);
+                        let gone = 1.0 - (n as f32 / cfg.minutes.max(1) as f32).clamp(0.0, 1.0);
+                        ui.p.fill(rect(r.x, r.y, (r.w * gone).max(5.0), r.h), 2.5, c.accent);
+                    });
+                }
+                if let Some(n) = left {
+                    f.gap(7.0);
                     f.sized(&format!("{n} min"), "88 min", 12.5, 400, c.dim);
+                } else if much.full && !on && cfg.minutes > 0 {
+                    f.gap(6.0);
+                    f.text(&format!("{} min", cfg.minutes), 12.5, 400, c.dim);
+                }
+                if much.full && on {
+                    f.gap(8.0);
+                    f.icon(g::VOLUME[2], 13.0, c.dim);
+                    f.gap(4.0);
+                    f.sized(&percent(cfg.volume), "88%", 12.5, 400, c.dim);
                 }
             });
             if !much.mini {
@@ -626,6 +784,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 if let Some(p) = p.filter(|_| much.full) {
                     f.gap(8.0);
                     f.text(&within(p.meaning, 44), 12.5, 400, c.dim);
+                } else if much.full {
+                    f.gap(8.0);
+                    f.text(tr("Click to choose one"), 12.5, 400, c.dim);
                 }
             });
             // A look at it is enough to learn what it means.
@@ -659,13 +820,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                             ui.p.chart(r.center(17.0, 17.0), &[1.0, 0.0], 1.8, col, false);
                         }
                     });
-                    if much.full || p == Av::Output && !much.mini {
+                    if much.full {
+                        f.gap(6.0);
+                        f.text(&short(&av::device(st, p)), 12.5, 400, c.dim);
+                    }
+                    if !much.mini {
                         f.gap(6.0);
                         f.sized(&av::state(st, p), if p == Av::Output { "88%" } else { "" }, 13.0, 600, if shut { c.bad } else { c.text });
-                    }
-                    if let Some(d) = st.sound.devices.iter().find(|d| much.full && p == Av::Output && d.id == st.sound.device) {
-                        f.gap(6.0);
-                        f.text(&short(&d.name), 12.5, 400, c.dim);
                     }
                 });
                 if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
@@ -682,7 +843,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
-            let detail = ai_detail(st, much);
+            let detail = ai_detail(much);
             if detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
@@ -707,12 +868,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(5.0);
                 }
                 f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                let left = w.resets_at - utc(st);
+                if detail == Detail::Names && left > 0 {
+                    f.gap(6.0);
+                    f.text(&format!("{} {}", tr("resets in"), span(left)), 12.5, 400, c.dim);
+                }
             }
             if !any {
                 f.icon(g::BOLT, 14.0, c.dim);
                 if !much.mini {
                     f.gap(7.0);
                     f.text(tr("AI limits"), 12.5, 400, c.dim);
+                }
+                if much.full {
+                    f.gap(7.0);
+                    f.text(tr("No accounts yet"), 12.5, 400, c.faint);
                 }
             }
         }
@@ -746,7 +916,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(10.0);
                 return;
             }
-            for (id, secs) in st.screen.top(day, 3) {
+            let top = st.screen.top(day, 3);
+            if much.full && top.is_empty() {
+                f.icon(g::SCREEN, 15.0, c.dim);
+                f.gap(7.0);
+                f.text(tr("Screen time"), 12.5, 400, c.dim);
+            }
+            for (id, secs) in top {
                 f.add(20.0, |ui, r| ui.picture(&IconRef::App(id), r.center(20.0, 20.0)));
                 f.gap(3.0);
                 if much.full {
@@ -765,10 +941,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(7.0);
                     f.text(&short(&wellness::call(st, &k.kind)), 13.0, 600, c.warn);
                 }
-            } else if much.mini {
+                if much.full {
+                    f.gap(9.0);
+                }
+            }
+            if st.well.waiting().is_none() || much.full {
                 f.icon(g::HEART, 14.0, c.dim);
-            } else {
-                f.icon(g::HEART, 14.0, c.dim);
+            }
+            if !much.mini && (st.well.waiting().is_none() || much.full) {
                 f.gap(8.0);
                 // A video only while there is one.
                 for k in st.well.checks.iter().filter(|k| k.on && (much.full || matches!(k.kind, Check::Sit | Check::Water) || k.kind == Check::Video && k.gone > 0)) {
@@ -798,11 +978,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     return;
                 }
                 f.gap(7.0);
+                if much.full {
+                    f.text(tr("Voice note"), 13.0, 600, c.text);
+                    f.gap(7.0);
+                }
                 return f.sized(&smooth_core::date::countdown(since.elapsed().as_secs() as i64), "88:88", 13.0, 600, c.bad);
             }
             let (day, cfg) = (st.today(), &st.cfg.journal);
             f.icon(g::JOURNAL, 14.0, c.dim);
-            for p in cfg.parts().filter(|_| !much.mini) {
+            for p in st.cfg.parts().filter(|_| !much.mini) {
                 let (picture, name) = match p {
                     Psyche::Sun => {
                         let sign = smooth_core::psyche::sky(day, &crate::journal::midnight).sign;
@@ -814,10 +998,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                     Psyche::Word if !much.tight => {
                         f.gap(8.0);
-                        f.text(smooth_core::psyche::word(day).word, 13.0, 600, c.text);
+                        let w = smooth_core::psyche::word(day);
+                        f.text(w.word, 13.0, 600, c.text);
+                        if much.full {
+                            f.gap(6.0);
+                            f.text(&within(w.meaning, 40), 12.5, 400, c.dim);
+                        }
                         continue;
                     }
-                    Psyche::Tarot if much.full => match &st.journal.card {
+                    Psyche::Tarot if much.full => match &st.journal.daily {
                         Some(k) => ("", k.name.as_str()),
                         None => continue,
                     },
@@ -835,6 +1024,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if !cfg.word && !much.tight {
                 f.gap(8.0);
                 f.text(tr("Journal"), 13.0, 600, c.text);
+                if much.full {
+                    f.gap(7.0);
+                    f.text(tr("How was the day?"), 12.5, 400, c.dim);
+                }
             }
         }
         Island::Events => {
@@ -858,22 +1051,32 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                     f.text(&smooth_core::due::away(d.left(st.today())), 12.5, 400, col);
                     if much.full {
-                        // How long until then has been said.
-                        let date = (d.left(st.today()) > 1).then(|| smooth_core::i18n::long_date(st.today().add(d.left(st.today()))));
-                        let at: Vec<String> = date.into_iter().chain(d.minutes.map(|m| st.clock(m))).collect();
-                        if !at.is_empty() {
-                            f.gap(8.0);
-                            f.text(&at.join(", "), 12.5, 400, c.dim);
+                        let date = smooth_core::i18n::long_date(st.today().add(d.left(st.today())));
+                        let at: Vec<String> = [date].into_iter().chain(d.minutes.map(|m| st.clock(m))).collect();
+                        f.gap(8.0);
+                        f.text(&at.join(", "), 12.5, 400, c.dim);
+                        // And the one after it.
+                        let on: Vec<_> = events::sorted(st).into_iter().map(|x| x.1).filter(|d| d.on).collect();
+                        if let Some(d) = on.get(1) {
+                            f.gap(12.0);
+                            f.text(&short(&d.title), 12.5, 600, c.text);
+                            f.gap(6.0);
+                            f.text(&smooth_core::due::away(d.left(st.today())), 12.5, 400, c.dim);
                         }
-                        let more = st.dues.iter().filter(|d| d.on).count().saturating_sub(1);
-                        if more > 0 {
+                        if on.len() > 2 {
                             f.gap(8.0);
-                            f.text(&format!("+{more}"), 12.5, 600, c.dim);
+                            f.text(&format!("+{}", on.len() - 2), 12.5, 600, c.dim);
                         }
                     }
                 }
                 None if much.tight => {}
-                None => f.text(tr("Events"), 13.0, 600, c.text),
+                None => {
+                    f.text(tr("Events"), 13.0, 600, c.text);
+                    if much.full {
+                        f.gap(7.0);
+                        f.text(tr("Nothing coming up"), 12.5, 400, c.dim);
+                    }
+                }
             }
         }
         Island::Bookmarks => {
@@ -884,14 +1087,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Randomizer => {
-            f.add(16.0, |ui, r| ui.p.turned(r.center(14.0, 14.0), -12.0, (1.0, 1.0), |p| super::random::die(p, &Palette { accent: c.dim, on_accent: c.solid, ..c }, 6, 5, false)));
+            f.add(16.0, die);
             if !much.tight {
                 f.gap(7.0);
                 f.text(tr("Randomizer"), 13.0, 600, c.text);
             }
-            if let Some(l) = super::random::last(st).filter(|_| much.full) {
+            if much.full {
                 f.gap(8.0);
-                f.text(&short(&l), 12.5, 400, c.dim);
+                f.text(&within(&super::random::now(st), 40), 12.5, 400, c.dim);
             }
         }
         Island::Pet => {

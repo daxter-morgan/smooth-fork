@@ -158,6 +158,8 @@ impl App {
                 self.slide(&s, r, thick, x);
                 if s == Slide::Rub {
                     self.move_hand(n, r, (x, y));
+                } else if s == Slide::Ink {
+                    self.draw_ink(r, (x, y), false);
                 }
             }
             Grab::Text(f, slot) => {
@@ -383,6 +385,9 @@ impl App {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
                 self.slide(s, r, thick, x);
+                if *s == Slide::Ink {
+                    self.draw_ink(r, (x, y), true);
+                }
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
@@ -536,6 +541,8 @@ impl App {
             Slide::Calm => self.calm_volume(v),
             Slide::Length => self.password_length(v),
             Slide::Rub => self.stroke(v),
+            // It goes by the place of the pointer, in both directions.
+            Slide::Ink => {}
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
@@ -874,7 +881,8 @@ impl App {
     /// An action started from the keyboard happens on the open panel.
     pub fn keyboard(&self) -> At {
         let monitor = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
-        let r = self.screens.iter().find(|s| s.m.id == monitor).and_then(|s| s.island(Island::Pill)).unwrap_or_default();
+        let above = self.shown.panel.as_ref().filter(|p| p.what == What::Start).map(|p| p.from);
+        let r = above.or_else(|| self.screens.iter().find(|s| s.m.id == monitor)?.island(Island::Pill)).unwrap_or_default();
         At { monitor, slot: Slot::Pop, from: r, x: r.cx(), y: r.y }
     }
     /// The surface that has the keyboard.

@@ -13,6 +13,8 @@ pub mod edit;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;
+pub mod ink;
+pub mod islands;
 pub mod journal;
 pub mod layout;
 pub mod pet;

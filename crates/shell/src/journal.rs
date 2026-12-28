@@ -4,11 +4,12 @@ use crate::app::{App, Tick};
 use crate::jobs::Msg;
 use crate::state::*;
 use crate::views::topic;
+use smooth_core::config::Deck;
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::journal::{self, Entry, Voice};
-use smooth_core::psyche;
+use smooth_core::{ink, psyche};
 use smooth_platform::{files, log, util, voice, whisper};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -61,14 +62,24 @@ pub fn folder(st: &State) -> PathBuf {
     }
 }
 /// The cards that come with Smooth. See `assets/tarot`.
-pub static CARDS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cards.rs"));
+pub static CARDS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/tarot.rs"));
+/// See `assets/saints`.
+pub static SAINTS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/saints.rs"));
+fn ours(st: &State) -> &'static [(&'static str, &'static [u8])] {
+    match st.cfg.general.cards {
+        Deck::Tarot => CARDS,
+        Deck::Saints => SAINTS,
+        Deck::None => &[],
+    }
+}
 /// Where the user's own cards are looked for, unless the settings say otherwise.
-pub fn usual_deck() -> PathBuf {
-    home().map_or_else(|| util::data_dir().join("tarot"), |h| h.join("Smooth Tarot"))
+pub fn usual_deck(st: &State) -> PathBuf {
+    let (short, long) = if st.cfg.general.cards == Deck::Saints { ("saints", "Smooth Saints") } else { ("tarot", "Smooth Tarot") };
+    home().map_or_else(|| util::data_dir().join(short), |h| h.join(long))
 }
 fn deck(st: &State) -> PathBuf {
-    match st.cfg.journal.deck.as_str() {
-        "" => usual_deck(),
+    match st.cfg.deck().as_str() {
+        "" => usual_deck(st),
         f => f.into(),
     }
 }
@@ -80,36 +91,40 @@ fn cards(dir: &std::path::Path) -> Vec<String> {
 }
 /// The card of the day that is open: from the user's folder if it has any, or else from the deck of Smooth.
 pub fn card(st: &State) -> Option<Card> {
-    if !st.cfg.journal.tarot {
+    card_of(st, st.journal.day)
+}
+pub fn card_of(st: &State, day: Date) -> Option<Card> {
+    if !st.cfg.journal.tarot || st.cfg.general.cards == Deck::None {
         return None;
     }
-    let (dir, day) = (deck(st), st.journal.day);
+    let dir = deck(st);
     let own = cards(&dir);
     let (key, file) = match psyche::draw(day, own.len()) {
         Some(i) => (format!("{}{}", crate::icons::CARD, dir.join(&own[i]).display()), own[i].as_str()),
         None => {
-            let file = CARDS[psyche::draw(day, CARDS.len())?].0;
+            let file = ours(st)[psyche::draw(day, ours(st).len())?].0;
             (format!("{}{file}", crate::icons::DECK), file)
         }
     };
     Some(Card { key, name: psyche::card_name(file) })
 }
-/// So many different cards, from the deck the card of the day comes from.
-pub fn pull(st: &State, n: usize, next: &mut impl FnMut() -> u32) -> Vec<Card> {
-    let dir = deck(st);
-    let own = cards(&dir);
-    if own.is_empty() {
-        return smooth_core::chance::draw(CARDS.len(), n, next).into_iter().map(|i| CARDS[i].0).map(|f| Card { key: format!("{}{f}", crate::icons::DECK), name: psyche::card_name(f) }).collect();
-    }
-    let all = smooth_core::chance::draw(own.len(), n, next).into_iter().map(|i| &own[i]);
-    all.map(|f| Card { key: format!("{}{}", crate::icons::CARD, dir.join(f).display()), name: psyche::card_name(f) }).collect()
+/// So many different cards, from the deck the card of the day comes from, and which order of them it is.
+pub fn pull(st: &State, k: usize, seed: u64) -> (Vec<Card>, u64, u64) {
+    let (dir, ours) = (deck(st), ours(st));
+    let own = if ours.is_empty() { vec![] } else { cards(&dir) };
+    let p = ink::pull(seed, if own.is_empty() { ours.len() } else { own.len() }, k);
+    let card = |i: &usize| match own.get(*i) {
+        Some(f) => Card { key: format!("{}{}", crate::icons::CARD, dir.join(f).display()), name: psyche::card_name(f) },
+        None => Card { key: format!("{}{}", crate::icons::DECK, ours[*i].0), name: psyche::card_name(ours[*i].0) },
+    };
+    (p.cards.iter().map(card).collect(), p.number, p.of)
 }
 /// Show the user a folder with cards to replace. The first time it gets those of Smooth.
-fn open_deck(dir: PathBuf) {
+fn open_deck(dir: PathBuf, ours: &'static [(&str, &[u8])]) {
     util::thread("deck", move || {
         let _ = std::fs::create_dir_all(&dir);
         if cards(&dir).is_empty() {
-            for (name, bytes) in CARDS {
+            for (name, bytes) in ours {
                 if let Err(e) = std::fs::write(dir.join(name), bytes) {
                     log::error(format!("a card cannot be saved: {:?}", e.kind()));
                     break;
@@ -126,6 +141,13 @@ pub fn midnight(d: Date) -> i64 {
 }
 
 impl App {
+    /// The bar tells the card of today, whichever day is open.
+    pub fn daily_card(&mut self) {
+        let day = self.st.today();
+        self.st.journal.daily = card_of(&self.st, day);
+        self.st.journal.daily_on = Some(day);
+        self.dirty |= topic::JOURNAL;
+    }
     /// Show a day. What was written on the one before is saved first, or nothing happens.
     pub fn open_journal(&mut self, day: Date) {
         if !self.save_journal() {
@@ -219,7 +241,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 util::open(&dir.to_string_lossy());
             }
-            Diary::Deck => open_deck(deck(&self.st)),
+            Diary::Deck => open_deck(deck(&self.st), ours(&self.st)),
             Diary::Whisper(true) => self.fetch_whisper(),
             Diary::Whisper(false) => {
                 let post = self.link.post(Msg::Whisper);
@@ -437,6 +459,20 @@ impl App {
         if let Some(i) = self.undo.iter().rposition(|u| u.0 == f) {
             let t = self.undo.remove(i).1;
             self.st.drafts.insert(f, t);
+        }
+    }
+}
+
+#[cfg(test)]
+mod deck_tests {
+    use super::*;
+    #[test]
+    fn every_card_says_something() {
+        assert_eq!((CARDS.len(), SAINTS.len()), (78, 50));
+        for (file, _) in CARDS.iter().chain(SAINTS) {
+            let name = psyche::card_name(file);
+            let text = psyche::card_meaning(&name).unwrap_or_else(|| panic!("{name}"));
+            assert!((20..=90).contains(&text.chars().count()), "{name}: {text}");
         }
     }
 }

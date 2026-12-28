@@ -91,6 +91,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.due_open = Some(0);
             What::Widget(Island::Events)
         }
+        "journal-saints" | "journal-none" => {
+            st.cfg.general.cards = if name.ends_with("none") { smooth_core::config::Deck::None } else { smooth_core::config::Deck::Saints };
+            st.journal.card = crate::journal::card(st);
+            What::Widget(Island::Journal)
+        }
         "journal-write" => {
             st.field = Some(Field::Journal);
             if let Some(t) = st.drafts.get_mut(&Field::Journal) {
@@ -247,9 +252,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     (st.chance.was, st.chance.coin) = (true, Some(false));
                     Way::Coin
                 }
-                "tarot" => {
+                "tarot" | "saints" | "saints1" | "tarot2" => {
+                    use smooth_core::{chance::Reading, config::Deck, ink::Point};
+                    if tab.starts_with("saints") {
+                        st.cfg.general.cards = Deck::Saints;
+                    }
+                    match tab {
+                        "saints1" => st.cfg.randomizer.cards = 1,
+                        "tarot2" => (st.cfg.randomizer.cards, st.cfg.randomizer.reading) = (2, Reading::Prediction),
+                        _ => {}
+                    }
+                    // A spiral and a line below it.
+                    let spiral = |i: u32| (i as f32 * 0.16).sin_cos();
+                    let ink = &mut st.chance.ink;
+                    ink.begin(Point { x: 200.0, y: 130.0, at: 0 });
+                    (1..150).for_each(|i| _ = ink.go(Point { x: 200.0 + spiral(i).0 * i as f32 * 0.6, y: 130.0 + spiral(i).1 * i as f32 * 0.6, at: i * 12 }));
+                    ink.begin(Point { x: 90.0, y: 260.0, at: 2100 });
+                    ink.go(Point { x: 330.0, y: 246.0, at: 2400 });
                     if at != "new" {
-                        st.chance.cards = crate::journal::pull(st, 3, &mut next);
+                        let (cards, number, of) = crate::journal::pull(st, st.cfg.randomizer.cards as usize, st.chance.ink.traits().seed());
+                        (st.chance.cards, st.chance.order) = (cards, (number, of));
                     }
                     Way::Tarot
                 }
@@ -285,6 +307,34 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.align = if name == "bar-left" { smooth_core::config::Side::Left } else { smooth_core::config::Side::Right };
             return Some(vec![]);
         }
+        // `look-standard-2`: some islands at a time, all in the same view.
+        n if n.starts_with("look-") => {
+            let (view, few) = n[5..].split_once('-')?;
+            let view = match view {
+                "minimal" => View::Minimal,
+                "standard" => View::Standard,
+                _ => View::Expanded,
+            };
+            let few: &[Island] = match few {
+                "1" => &[Island::System, Island::Status],
+                "2" => &[Island::Av, Island::Wellness],
+                "3" => &[Island::Events, Island::Journal],
+                "4" => &[Island::Language, Island::Calm, Island::Ai],
+                "5" => &[Island::Twitch, Island::Youtube, Island::Randomizer],
+                "6" => &[Island::Vpn, Island::Docker, Island::Cameras, Island::Pet],
+                _ => &[Island::Github, Island::ScreenTime, Island::Bookmarks, Island::Startup],
+            };
+            st.tasks.clear();
+            Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, view));
+            st.cfg.bar.order = [few, &[Island::Pill, Island::Apps]].concat();
+            if few.len() == 2 && few[0] == Island::Events {
+                let id = st.cfg.bar.add_container("Fun".into());
+                [Island::Pet, Island::Randomizer, Island::Calm].iter().for_each(|i| st.cfg.bar.stow(id, *i));
+                st.cfg.bar.container_mut(id)?.open = false;
+                st.cfg.bar.set_view(Island::Container(id), view);
+            }
+            return Some(vec![]);
+        }
         "bar-minimal" => {
             Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, View::Minimal));
             return Some(vec![]);
@@ -292,6 +342,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "bar-expanded" => {
             Island::ALL.iter().for_each(|i| st.cfg.bar.set_view(*i, View::Expanded));
             st.cfg.bar.order.retain(|i| matches!(i, Island::Status | Island::Pill | Island::Apps | Island::System | Island::Av | Island::Events | Island::Journal));
+            return Some(vec![]);
+        }
+        "bar-box" | "bar-box-shut" | "bar-box-full" | "settings-box" => {
+            let b = &mut st.cfg.bar;
+            b.order = vec![Island::System, Island::Status, Island::Pill, Island::Apps];
+            let id = b.add_container("Fun".into());
+            [Island::Pet, Island::Randomizer, Island::Calm].iter().for_each(|i| b.stow(id, *i));
+            let two = b.add_container(String::new());
+            let many = name == "bar-box-full";
+            Island::ALL
+                .iter()
+                .filter(|i| i.loose() && if many { !matches!(i, Island::Pet | Island::Randomizer | Island::Calm) } else { matches!(i, Island::Twitch | Island::Docker) })
+                .for_each(|i| b.stow(two, *i));
+            b.container_mut(two).unwrap().open = many;
+            b.container_mut(id).unwrap().open = name != "bar-box-shut" && !many;
+            if name == "settings-box" {
+                st.box_edit = Some(id);
+                st.drafts.insert(crate::state::Field::Box(id), smooth_core::edit::TextBox::new("Fun"));
+                return Some(vec![What::Settings(Page::Islands)]);
+            }
             return Some(vec![]);
         }
         "bar-services" => {
@@ -538,7 +608,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, metrics: 4, expanded: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { apps: 10, metrics: 4, expanded: 0, inside: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -681,7 +751,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, metrics: 4, expanded: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, metrics: 4, expanded: 0, inside: 0, tight: false, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
@@ -716,7 +786,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 }
 
 /// A made-up day, so that every view has something to show.
-fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![
@@ -959,6 +1029,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.journal.entry = smooth_core::journal::Entry::parse("# \n\nA long walk by the river before work. The first swallows are back, and the water was so still that they flew twice.\n\nCall Ola about the summer.\n\n## [x](2026-05-14_143208.wav)\n\nremember to ask about the tent and the big map");
     st.journal.seen = Some(String::new());
     st.journal.card = crate::journal::card(&st);
+    st.journal.daily = st.journal.card.clone();
     st.drafts.insert(Field::Journal, TextBox::new(&st.journal.entry.text));
     st.drafts.insert(Field::Voice(0), TextBox::new(&st.journal.entry.voices[0].text));
     st.well.add("Stretch every 30 min");

@@ -85,7 +85,7 @@ impl Engine {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(into = "String", try_from = "String")]
 pub enum Island {
     Status,
     Pill,
@@ -125,9 +125,61 @@ pub enum Island {
     Wallpaper,
     /// A link to what starts with Windows.
     Startup,
+    /// Holds other islands. Which ones: `Bar::containers`.
+    Container(u16),
+}
+impl From<Island> for String {
+    fn from(i: Island) -> String {
+        let name = match i {
+            Island::Status => "status",
+            Island::Pill => "pill",
+            Island::Apps => "apps",
+            Island::System => "system",
+            Island::Av => "av",
+            Island::Wellness => "wellness",
+            Island::Events => "events",
+            Island::Journal => "journal",
+            Island::Language => "language",
+            Island::Calm => "calm",
+            Island::Bookmarks => "bookmarks",
+            Island::Randomizer => "randomizer",
+            Island::Pet => "pet",
+            Island::Cameras => "cameras",
+            Island::Twitch => "twitch",
+            Island::Youtube => "youtube",
+            Island::Vpn => "vpn",
+            Island::Docker => "docker",
+            Island::Ai => "ai",
+            Island::Github => "github",
+            Island::ScreenTime => "screen-time",
+            Island::Wallpaper => "wallpaper",
+            Island::Startup => "startup",
+            Island::Container(id) => return format!("container-{id}"),
+        };
+        name.into()
+    }
+}
+impl TryFrom<String> for Island {
+    type Error = String;
+    fn try_from(s: String) -> Result<Island, String> {
+        if let Some(id) = s.strip_prefix("container-").and_then(|n| n.parse().ok()) {
+            return Ok(Island::Container(id));
+        }
+        Island::ALL.iter().copied().find(|i| String::from(*i) == s).ok_or_else(|| format!("no island is called {s}"))
+    }
+}
+/// An island with others in it. They stand side by side while it is open, and only its name is there while it is not.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Container {
+    pub id: u16,
+    pub name: String,
+    pub open: bool,
+    pub items: Vec<Island>,
 }
 
 impl Island {
+    /// All but the containers, of which there can be any number.
     pub const ALL: &'static [Island] = &[
         Island::Status,
         Island::Pill,
@@ -161,6 +213,10 @@ impl Island {
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
+    }
+    /// Whether a container may hold it.
+    pub fn loose(self) -> bool {
+        !self.fixed() && !matches!(self, Island::Container(_))
     }
 }
 
@@ -232,12 +288,30 @@ impl Psyche {
     pub const ALL: [Psyche; 4] = [Psyche::Word, Psyche::Tarot, Psyche::Sun, Psyche::Moon];
 }
 
+/// Which cards there are, in the journal and in the randomizer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Deck {
+    /// With what goes with it: the signs of the zodiac and the phase of the moon.
+    #[default]
+    Tarot,
+    Saints,
+    None,
+}
+
 /// Swap one of a list with its neighbour, if there is one on that side.
 pub fn shift<T: PartialEq>(v: &mut [T], x: &T, earlier: bool) {
     let Some(i) = v.iter().position(|y| y == x) else { return };
     let to = if earlier { i.checked_sub(1) } else { Some(i + 1).filter(|n| *n < v.len()) };
     if let Some(n) = to {
         v.swap(i, n);
+    }
+}
+/// Two of a list change places.
+pub fn swap<T: PartialEq>(v: &mut [T], x: &T, y: &T) {
+    let at = |k: &T| v.iter().position(|z| z == k);
+    if let (Some(a), Some(b)) = (at(x), at(y)) {
+        v.swap(a, b);
     }
 }
 fn flip_in<T: PartialEq>(v: &mut Vec<T>, x: T) {
@@ -292,6 +366,8 @@ pub struct ServicesCfg {
     pub twitch_id: String,
     pub twitch_tell: bool,
     pub youtube_tell: bool,
+    /// Nobody sees what ExpressVPN itself has to say, while its island is there.
+    pub vpn_hush: bool,
     pub shorts: bool,
     /// The window with a camera stays above the others.
     pub camera_on_top: bool,
@@ -304,7 +380,18 @@ pub struct ServicesCfg {
 }
 impl Default for ServicesCfg {
     fn default() -> Self {
-        Self { twitch_id: String::new(), twitch_tell: true, youtube_tell: true, shorts: true, camera_on_top: true, camera_size: (0, 0), camera: 0, youtube: vec![], cameras: vec![Camera::ring()] }
+        Self {
+            twitch_id: String::new(),
+            twitch_tell: true,
+            youtube_tell: true,
+            vpn_hush: true,
+            shorts: true,
+            camera_on_top: true,
+            camera_size: (0, 0),
+            camera: 0,
+            youtube: vec![],
+            cameras: vec![Camera::ring()],
+        }
     }
 }
 /// More would take too long to ask.
@@ -318,12 +405,10 @@ pub struct LanguageCfg {
     /// Minutes until the next sentence.
     pub every: i64,
     pub meaning: bool,
-    /// Read new sentences aloud, without being asked.
-    pub aloud: bool,
 }
 impl Default for LanguageCfg {
     fn default() -> Self {
-        Self { learn: String::new(), every: 30, meaning: true, aloud: false }
+        Self { learn: String::new(), every: 30, meaning: true }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -355,12 +440,13 @@ pub struct JournalCfg {
     pub transcribe: bool,
     /// Empty for the usual one.
     pub folder: String,
-    /// Where the user's own cards are; empty for the usual place.
+    /// Where the user's own cards are, and their own saints; empty for the usual place.
     pub deck: String,
+    pub saints: String,
 }
 impl Default for JournalCfg {
     fn default() -> Self {
-        Self { word: true, sun: true, moon: true, tarot: true, order: Psyche::ALL.to_vec(), transcribe: true, folder: String::new(), deck: String::new() }
+        Self { word: true, sun: true, moon: true, tarot: true, order: Psyche::ALL.to_vec(), transcribe: true, folder: String::new(), deck: String::new(), saints: String::new() }
     }
 }
 impl JournalCfg {
@@ -383,10 +469,6 @@ impl JournalCfg {
             Psyche::Moon => self.moon,
         }
     }
-    /// What is to be seen, in its order.
-    pub fn parts(&self) -> impl Iterator<Item = Psyche> + '_ {
-        self.order.iter().copied().filter(|p| self.has(*p))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,6 +485,7 @@ pub struct General {
     pub clips_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
+    pub cards: Deck,
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
@@ -465,6 +548,10 @@ pub struct Bar {
     /// All four of them.
     pub services_offered: bool,
     pub docker_offered: bool,
+    /// Each has a place in `order` too; what is in them has none.
+    pub containers: Vec<Container>,
+    /// An open container shuts by itself once another island is used.
+    pub containers_fold: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -534,6 +621,7 @@ pub struct Ai {
     pub sources: Vec<String>,
     pub number: Number,
     pub count: Count,
+    /// How it was said before every island had its views. `Config::repair` turns it into one.
     pub detail: Detail,
     pub warn: bool,
     /// By account. For the others see `usage::seats`.
@@ -553,6 +641,7 @@ impl Default for General {
             clips_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
+            cards: Deck::Tarot,
             welcomed: false,
             updates: true,
         }
@@ -575,11 +664,10 @@ impl Default for Look {
 }
 impl Default for Bar {
     fn default() -> Self {
-        use Island::*;
         Self {
             edge: Edge::Bottom,
             align: Side::Center,
-            order: vec![System, Av, Startup, Wellness, Events, Journal, Language, Calm, Bookmarks, Randomizer, Pet, Status, Pill, Apps, Ai],
+            order: crate::islands::order(&crate::islands::STARTERS),
             metrics: vec![Metric::Cpu, Metric::Memory, Metric::Disk],
             av: self::Av::ALL.to_vec(),
             status: StatusPart::ALL.to_vec(),
@@ -606,6 +694,8 @@ impl Default for Bar {
             pet_offered: true,
             services_offered: true,
             docker_offered: true,
+            containers: vec![],
+            containers_fold: false,
         }
     }
 }
@@ -642,7 +732,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Numbers, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -657,9 +747,8 @@ impl Ai {
 impl Bar {
     /// Switch an island on or off.
     pub fn flip(&mut self, i: Island) {
-        if self.order.contains(&i) {
-            self.order.retain(|x| *x != i);
-            return;
+        if self.has(i) {
+            return self.take(i);
         }
         self.order.push(i);
         if i == Island::System && self.metrics.is_empty() {
@@ -667,6 +756,75 @@ impl Bar {
         }
         if i == Island::Av && self.av.is_empty() {
             self.av = Av::ALL.to_vec();
+        }
+    }
+    /// Whether it is on the bar, be it in a container.
+    pub fn has(&self, i: Island) -> bool {
+        self.order.contains(&i) || self.holder(i).is_some()
+    }
+    /// Shut every container but `keep`, if that is what the user wants. Whether that changes anything.
+    pub fn folds(&self, keep: Option<u16>) -> bool {
+        self.containers_fold && self.containers.iter().any(|c| c.open && Some(c.id) != keep)
+    }
+    pub fn fold(&mut self, keep: Option<u16>) {
+        self.containers.iter_mut().filter(|c| Some(c.id) != keep).for_each(|c| c.open = false);
+    }
+    /// All that are on the bar, those in containers after the container.
+    pub fn all(&self) -> impl Iterator<Item = Island> + '_ {
+        self.order.iter().flat_map(|i| {
+            let inside = if let Island::Container(id) = i { self.container(*id) } else { None };
+            std::iter::once(*i).chain(inside.into_iter().flat_map(|c| c.items.iter().copied()))
+        })
+    }
+    /// Whether it can be seen there: not one in a container that is shut.
+    pub fn in_sight(&self, i: Island) -> bool {
+        self.order.contains(&i) || self.holder(i).is_some_and(|c| c.open)
+    }
+    pub fn container(&self, id: u16) -> Option<&Container> {
+        self.containers.iter().find(|c| c.id == id)
+    }
+    pub fn container_mut(&mut self, id: u16) -> Option<&mut Container> {
+        self.containers.iter_mut().find(|c| c.id == id)
+    }
+    /// The container it is in.
+    pub fn holder(&self, i: Island) -> Option<&Container> {
+        self.containers.iter().find(|c| c.items.contains(&i))
+    }
+    /// Off the bar, wherever it is.
+    pub fn take(&mut self, i: Island) {
+        self.order.retain(|x| *x != i);
+        self.containers.iter_mut().for_each(|c| c.items.retain(|x| *x != i));
+    }
+    /// A new, empty container, before the pill.
+    pub fn add_container(&mut self, name: String) -> u16 {
+        let id = (1..=u16::MAX).find(|n| self.container(*n).is_none()).unwrap_or(u16::MAX);
+        self.containers.push(Container { id, name, open: true, items: vec![] });
+        let at = self.order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
+        self.order.insert(at, Island::Container(id));
+        id
+    }
+    /// What was in it goes back to the bar, where it was.
+    pub fn drop_container(&mut self, id: u16) {
+        let Some(k) = self.containers.iter().position(|c| c.id == id) else { return };
+        let items = self.containers.remove(k).items;
+        let who = Island::Container(id);
+        let at = self.order.iter().position(|i| *i == who).unwrap_or(self.order.len());
+        self.take(who);
+        self.order.splice(at..at, items);
+        self.views.remove(&who);
+    }
+    /// Into this container, from wherever it was, or out of it to its side.
+    pub fn stow(&mut self, id: u16, i: Island) {
+        if !i.loose() || self.container(id).is_none() {
+            return;
+        }
+        let there = self.holder(i).is_some_and(|c| c.id == id);
+        self.take(i);
+        if there {
+            let at = self.order.iter().position(|x| *x == Island::Container(id)).map_or(self.order.len(), |p| p + 1);
+            self.order.insert(at, i);
+        } else if let Some(c) = self.container_mut(id) {
+            c.items.push(i);
         }
     }
     pub fn view(&self, i: Island) -> View {
@@ -683,7 +841,7 @@ impl Bar {
     pub fn flip_av(&mut self, p: Av) {
         flip_in(&mut self.av, p);
         if self.av.is_empty() {
-            self.order.retain(|x| *x != Island::Av);
+            self.take(Island::Av);
         }
     }
     /// The same of the island with the clock, which has to stay: its last part does too.
@@ -700,7 +858,7 @@ impl Bar {
             self.metrics.push(m);
         }
         if self.metrics.is_empty() {
-            self.order.retain(|x| *x != Island::System);
+            self.take(Island::System);
         }
     }
 }
@@ -778,31 +936,75 @@ impl Config {
             (Island::Vpn, "services_offered"),
             (Island::Docker, "docker_offered"),
         ] {
-            if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key(offered)) && !c.bar.order.contains(&island) {
+            if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key(offered)) && !c.bar.has(island) {
                 let at = c.bar.order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
                 c.bar.order.insert(at, island);
             }
         }
         c
     }
+    /// What the journal can show above an entry with these cards, in its order.
+    pub fn psyche(&self) -> Vec<Psyche> {
+        let fits = |p: &Psyche| match self.general.cards {
+            Deck::Tarot => true,
+            Deck::Saints => matches!(p, Psyche::Word | Psyche::Tarot),
+            Deck::None => *p == Psyche::Word,
+        };
+        self.journal.order.iter().copied().filter(fits).collect()
+    }
+    /// And what it does show.
+    pub fn parts(&self) -> impl Iterator<Item = Psyche> + '_ {
+        self.psyche().into_iter().filter(|p| self.journal.has(*p))
+    }
+    /// The folder with the user's own cards of the deck in use.
+    pub fn deck(&self) -> &String {
+        if self.general.cards == Deck::Saints {
+            &self.journal.saints
+        } else {
+            &self.journal.deck
+        }
+    }
+    pub fn set_deck(&mut self, to: String) {
+        match self.general.cards {
+            Deck::Saints => self.journal.saints = to,
+            _ => self.journal.deck = to,
+        }
+    }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        // Every container has one place on the bar, and every island one place at all.
+        let mut ids = std::collections::HashSet::new();
+        self.bar.containers.retain(|c| ids.insert(c.id));
+        self.bar.order.retain(|i| !matches!(i, Island::Container(id) if !ids.contains(id)));
+        self.bar.containers.iter_mut().for_each(|c| c.items.retain(|i| i.loose() && seen.insert(*i)));
+        for id in self.bar.containers.iter().map(|c| c.id) {
+            if !self.bar.order.contains(&Island::Container(id)) {
+                self.bar.order.insert(0, Island::Container(id));
+            }
+        }
         once(&mut self.bar.metrics);
         once(&mut self.bar.av);
         once(&mut self.bar.status);
         if self.bar.av.is_empty() {
-            self.bar.order.retain(|i| *i != Island::Av);
+            self.bar.take(Island::Av);
         }
         if self.bar.status.is_empty() {
             self.bar.status = StatusPart::ALL.to_vec();
         }
+        let was = std::mem::replace(&mut self.ai.detail, Detail::Numbers);
+        if self.bar.view(Island::Ai) == View::Standard && was != Detail::Numbers {
+            self.bar.set_view(Island::Ai, if was == Detail::Rings { View::Minimal } else { View::Expanded });
+        }
         self.randomizer.repair();
+        if self.general.cards == Deck::None && self.randomizer.tab == crate::chance::Way::Tarot {
+            self.randomizer.tab = Default::default();
+        }
         // Those that are missing go last.
         self.journal.order.extend(Psyche::ALL);
         once(&mut self.journal.order);
         if self.bar.metrics.is_empty() {
-            self.bar.order.retain(|i| *i != Island::System);
+            self.bar.take(Island::System);
         }
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
@@ -859,6 +1061,91 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());
+    }
+    #[test]
+    fn every_island_is_called_what_it_was() {
+        #[derive(Serialize, Deserialize)]
+        struct T {
+            v: Vec<Island>,
+        }
+        let v: Vec<Island> = Island::ALL.iter().copied().chain([Island::Container(7)]).collect();
+        let text = toml::to_string(&T { v: v.clone() }).unwrap();
+        assert!(["\"status\"", "\"av\"", "\"screen-time\"", "\"youtube\"", "\"container-7\""].iter().all(|n| text.contains(n)), "{text}");
+        assert_eq!(toml::from_str::<T>(&text).unwrap().v, v);
+        assert!(Island::try_from("container-x".to_string()).is_err());
+    }
+    #[test]
+    fn the_old_detail_of_the_limits_becomes_a_view() {
+        for (toml, view) in [
+            ("[ai]\ndetail = \"rings\"", View::Minimal),
+            ("[ai]\ndetail = \"names\"", View::Expanded),
+            ("[ai]\ndetail = \"names\"\n[bar.views]\nai = \"minimal\"", View::Minimal),
+            ("", View::Standard),
+        ] {
+            let c = Config::parse(toml);
+            assert_eq!((c.bar.view(Island::Ai), c.ai.detail), (view, Detail::Numbers), "{toml}");
+        }
+    }
+    #[test]
+    fn containers_shut_only_if_asked_to() {
+        let mut b = Bar::default();
+        let (one, two) = (b.add_container("One".into()), b.add_container("Two".into()));
+        assert!(!b.folds(None) && !b.folds(Some(one)));
+        b.containers_fold = true;
+        assert!(b.folds(Some(one)));
+        b.fold(Some(one));
+        assert!(b.container(one).unwrap().open && !b.container(two).unwrap().open);
+        assert!(!b.folds(Some(one)) && b.folds(None));
+        b.fold(None);
+        assert!(!b.folds(None));
+    }
+    #[test]
+    fn containers_hold_islands_and_give_them_back() {
+        use Island::*;
+        let mut b = Bar { order: vec![System, Pet, Status, Pill, Apps, Ai], ..Bar::default() };
+        let (one, two) = (b.add_container("Fun".into()), b.add_container("Work".into()));
+        assert_eq!((one, two), (1, 2));
+        assert_eq!(b.order, [System, Pet, Status, Container(1), Container(2), Pill, Apps, Ai]);
+        b.stow(1, Pet);
+        b.stow(1, Calm);
+        // The bar itself cannot be put away, nor one container into another.
+        for i in [Pill, Status, Apps, Container(2)] {
+            b.stow(1, i);
+        }
+        b.stow(9, System);
+        assert_eq!(b.container(1).unwrap().items, [Pet, Calm]);
+        assert!(b.has(Pet) && !b.order.contains(&Pet) && b.in_sight(Pet));
+        b.container_mut(1).unwrap().open = false;
+        assert!(b.has(Pet) && !b.in_sight(Pet));
+        assert_eq!(b.all().collect::<Vec<_>>(), [System, Status, Container(1), Pet, Calm, Container(2), Pill, Apps, Ai]);
+        // From one to the other, and out again beside it.
+        b.stow(2, Pet);
+        assert_eq!((b.holder(Pet).unwrap().id, b.container(1).unwrap().items.as_slice()), (2, &[Calm][..]));
+        b.stow(2, Pet);
+        assert_eq!(b.order, [System, Status, Container(1), Container(2), Pet, Pill, Apps, Ai]);
+        // Switched off it is gone from the container too.
+        b.flip(Calm);
+        assert!(!b.has(Calm));
+        b.stow(1, Pet);
+        b.stow(1, Ai);
+        b.set_view(Container(1), View::Minimal);
+        let mut c = Config { bar: b, ..Config::default() };
+        c.repair();
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.bar.drop_container(1);
+        assert_eq!(c.bar.order, [System, Status, Pet, Ai, Container(2), Pill, Apps]);
+        assert_eq!((c.bar.views.len(), c.bar.add_container(String::new())), (0, 1));
+    }
+    #[test]
+    fn a_container_written_by_hand_is_made_good() {
+        use Island::*;
+        let mut c = Config::parse("[bar]\norder = [\"pet\", \"container-3\", \"container-9\", \"pill\", \"apps\", \"status\"]\n[[bar.containers]]\nid = 3\nitems = [\"pill\", \"pet\", \"calm\", \"container-4\"]\n[[bar.containers]]\nid = 4\nitems = [\"calm\", \"github\"]\n[[bar.containers]]\nid = 4\n");
+        assert_eq!(c.bar.containers.iter().map(|c| (c.id, c.items.clone())).collect::<Vec<_>>(), [(3, vec![Calm]), (4, vec![Github])]);
+        assert!(!c.bar.order.contains(&Container(9)) && c.bar.order.contains(&Container(4)));
+        assert_eq!(c.bar.all().filter(|i| *i == Calm).count(), 1, "offered islands look into containers too");
+        let was = c.clone();
+        c.repair();
+        assert_eq!(c, was);
     }
     #[test]
     fn new_islands_are_offered_once() {
@@ -924,8 +1211,7 @@ mod tests {
         c.bar.set_view(Island::ScreenTime, View::Expanded);
         c.bar.set_view(Island::Av, View::Standard);
         assert_eq!(c.bar.views.len(), 2, "the usual need not be written down");
-        shift(&mut c.bar.av, &Av::Camera, true);
-        shift(&mut c.bar.av, &Av::Output, true);
+        swap(&mut c.bar.av, &Av::Camera, &Av::Input);
         assert_eq!(c.bar.av, [Av::Output, Av::Camera, Av::Input, Av::Screens]);
         let back = Config::parse(&toml::to_string(&c).unwrap());
         assert_eq!(back.bar, c.bar);
@@ -935,7 +1221,16 @@ mod tests {
         c.repair();
         assert_eq!((c.bar.av.as_slice(), c.bar.status.len()), (&[Av::Camera][..], 3));
         assert_eq!(c.journal.order, [Psyche::Moon, Psyche::Word, Psyche::Tarot, Psyche::Sun]);
-        assert_eq!(c.journal.parts().collect::<Vec<_>>(), [Psyche::Word, Psyche::Tarot, Psyche::Sun]);
+        assert_eq!(c.parts().collect::<Vec<_>>(), [Psyche::Word, Psyche::Tarot, Psyche::Sun]);
+        c.set_deck("a".into());
+        c.general.cards = Deck::Saints;
+        c.set_deck("b".into());
+        assert_eq!((c.parts().collect::<Vec<_>>(), c.deck().as_str()), (vec![Psyche::Word, Psyche::Tarot], "b"));
+        c.general.cards = Deck::None;
+        c.randomizer.tab = crate::chance::Way::Tarot;
+        c.repair();
+        assert_eq!((c.psyche(), c.randomizer.tab), (vec![Psyche::Word], crate::chance::Way::Wheel));
+        assert_eq!((c.journal.deck.as_str(), c.journal.saints.as_str()), ("a", "b"));
     }
     #[test]
     fn the_clock_keeps_its_last_part_and_other_islands_go_with_theirs() {

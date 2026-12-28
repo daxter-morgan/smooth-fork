@@ -101,6 +101,14 @@ impl Keep {
         c.repair();
         (c, open)
     }
+    /// The first settings, with the islands chosen in the installer. Whoever has settings already keeps them.
+    pub fn begin_with(&self, islands: &[smooth_core::config::Island]) -> Result<bool> {
+        let new = !self.file("config.toml").exists();
+        if new {
+            self.save_config(&smooth_core::islands::first(islands))?;
+        }
+        Ok(new)
+    }
     pub fn save_config(&self, c: &Config) -> Result<()> {
         let mut c = c.clone();
         for u in private(&mut c) {
@@ -249,6 +257,15 @@ mod tests {
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
     }
 
+    #[test]
+    fn the_installer_chooses_only_once() {
+        use smooth_core::config::Island;
+        let t = Temp::new("first");
+        assert!(t.0.begin_with(&[Island::Pet]).unwrap());
+        assert!(!t.0.begin_with(&[Island::Journal]).unwrap());
+        let bar = t.0.config().0.bar;
+        assert_eq!(bar.order, [Island::Pet, Island::Status, Island::Pill, Island::Apps]);
+    }
     #[test]
     fn appointments_are_locked() {
         let t = Temp::new("dues");

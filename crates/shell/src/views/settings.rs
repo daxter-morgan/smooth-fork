@@ -185,32 +185,45 @@ macro_rules! picks {
     };
 }
 
-pub fn island_name(i: Island) -> &'static str {
-    match i {
-        Island::Status => tr("Clock and status"),
-        Island::Pill => tr("Pill"),
-        Island::Apps => tr("Apps"),
-        Island::System => tr("System monitor"),
-        Island::Av => tr("Audio and video"),
-        Island::Wellness => tr("Wellness"),
-        Island::Events => tr("Events"),
-        Island::Journal => tr("Journal"),
-        Island::Language => tr("Language"),
-        Island::Calm => tr("Meditation"),
-        Island::Bookmarks => tr("Bookmarks"),
-        Island::Randomizer => tr("Randomizer"),
-        Island::Pet => tr("Pet"),
-        Island::Cameras => tr("Cameras"),
-        Island::Twitch => "Twitch",
-        Island::Youtube => "YouTube",
-        Island::Vpn => "ExpressVPN",
-        Island::Docker => "Docker",
-        Island::Ai => tr("AI limits"),
-        Island::Github => "GitHub",
-        Island::ScreenTime => tr("Screen time"),
-        Island::Wallpaper => tr("Wallpaper"),
-        Island::Startup => tr("Startup apps"),
+pub use smooth_core::islands::name as island_name;
+/// The same, with the names the user gave to containers.
+pub fn name_of(b: &smooth_core::config::Bar, i: Island) -> String {
+    let own = if let Island::Container(id) = i { b.container(id).map(|c| c.name.trim()).filter(|n| !n.is_empty()) } else { None };
+    own.unwrap_or(island_name(i)).to_string()
+}
+/// The containers, each with its name and what is in it.
+fn containers(l: &mut List) {
+    let (st, b) = (l.ui.st, &l.ui.st.cfg.bar);
+    l.section(tr("Containers"));
+    l.note(tr("A container keeps other islands behind one name. Click it on the bar to see them side by side, and again to hide them."));
+    l.toggle(tr("Close by themselves"), tr("After a click into another island. Otherwise they stay open until you close them"), b.containers_fold, |c| c.bar.containers_fold ^= true);
+    for c in &b.containers {
+        let (id, name) = (c.id, name_of(b, Island::Container(c.id)));
+        l.section(&name);
+        l.field(tr("Name"), "", Field::Box(id), tr("Container"));
+        let edits = st.box_edit == Some(id);
+        let what = if c.items.is_empty() { tr("It is empty").to_string() } else { c.items.iter().map(|i| island_name(*i)).collect::<Vec<_>>().join(", ") };
+        l.button(tr("Islands in it"), &what, if edits { tr("Done") } else { tr("Choose") }, Act::Box(BoxDo::Edit(id)));
+        if edits {
+            let n = c.items.len();
+            for (k, i) in c.items.iter().copied().chain(Island::ALL.iter().copied().filter(|i| i.loose() && !c.items.contains(i))).enumerate() {
+                let to = |yes: bool, earlier| {
+                    yes.then(|| {
+                        Act::Set(Rc::new(move |c: &mut Config| {
+                            if let Some(b) = c.bar.container_mut(id) {
+                                shift(&mut b.items, &i, earlier);
+                            }
+                        }))
+                    })
+                };
+                // Whoever takes it from another container should know.
+                let other = b.holder(i).filter(|h| h.id != id).map_or(String::new(), |h| format!("{} {}", tr("Now in"), name_of(b, Island::Container(h.id))));
+                l.part(island_name(i), &other, k < n, Act::Set(Rc::new(move |c| c.bar.stow(id, i))), to(k > 0 && k < n, true), to(k + 1 < n, false));
+            }
+        }
+        l.button(tr("Remove the container"), tr("Its islands go back to the bar"), tr("Remove"), Act::Box(BoxDo::Remove(id)));
     }
+    l.button(tr("Another container"), "", tr("Add"), Act::Box(BoxDo::New));
 }
 
 /// The parts of an island: those of `list` in their order, then those of `all` that are not in it.
@@ -224,9 +237,13 @@ fn parts<T: Copy + PartialEq + 'static>(
     order: fn(&mut Config) -> &mut Vec<T>,
 ) {
     for (i, p) in list.iter().chain(all.iter().filter(|p| !list.contains(p))).copied().enumerate() {
-        let to = |yes: bool, earlier| yes.then(|| Act::Set(Rc::new(move |c: &mut Config| shift(order(c), &p, earlier))));
+        // It changes places with its neighbour here: others may be in the list, but not in sight.
+        let to = |n: Option<usize>| {
+            let other = *list.get(n?)?;
+            Some(Act::Set(Rc::new(move |c: &mut Config| swap(order(c), &p, &other))))
+        };
         let (title, sub) = name(p);
-        l.part(title, sub, on(p), Act::Set(Rc::new(move |c| flip(c, p))), to(i > 0 && i < list.len(), true), to(i + 1 < list.len(), false));
+        l.part(title, sub, on(p), Act::Set(Rc::new(move |c| flip(c, p))), to(i.checked_sub(1).filter(|_| i < list.len())), to(Some(i + 1)));
     }
 }
 
@@ -241,6 +258,26 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.section(tr("Cards"));
+            l.pick(
+                tr("Deck"),
+                tr("In the journal and the randomizer"),
+                picks!(cfg.general.cards, general.cards; tr("Tarot") => Deck::Tarot, tr("Christian saints") => Deck::Saints, tr("None") => Deck::None),
+            );
+            match cfg.general.cards {
+                Deck::Tarot => l.note(tr("With the tarot come the star signs and the phase of the moon in the journal.")),
+                Deck::Saints => l.note(tr("Without the star signs and the phase of the moon.")),
+                Deck::None => l.note(tr("No cards, no star signs and no phase of the moon. The journal keeps its word of the day.")),
+            }
+            if cfg.general.cards != Deck::None {
+                l.field(
+                    tr("Your own cards"),
+                    tr("A folder with pictures of your own, such as PNG; the name of a file is the name of the card"),
+                    Field::Deck,
+                    &crate::journal::usual_deck(st).to_string_lossy(),
+                );
+                l.button(tr("Change the cards"), tr("Replace the pictures in the folder, or delete them all for the usual deck"), tr("Open the folder"), Act::Journal(Diary::Deck));
+            }
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
@@ -286,9 +323,9 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            l.button(tr("What they show"), tr("Their size, their parts and the order of these"), tr("Islands"), Act::Open(What::Settings(Page::Islands)));
+            l.button(tr("What they show"), tr("Containers for them, their size and their parts"), tr("Islands"), Act::Open(What::Settings(Page::Islands)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !i.service()) {
-                let on = cfg.bar.order.contains(&i);
+                let on = cfg.bar.has(i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.flip(i))));
             }
             l.button(tr("Cameras, Twitch, YouTube, VPN and Docker"), tr("They have a page of their own"), tr("Services"), Act::Open(What::Settings(Page::Services)));
@@ -302,9 +339,10 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Islands => {
+            containers(l);
             l.section(tr("How much they show"));
-            l.note(tr("Minimized: only the icon; point at it to read the rest. Expanded: all details, while the bar has room for them."));
-            for i in cfg.bar.order.iter().copied().filter(|i| !views(*i).is_empty()) {
+            l.note(tr("Minimized: only the icon; point at it to read the rest. Expanded: all details. If the bar gets too full, some show less, and it says so here."));
+            for i in cfg.bar.all().filter(|i| !views(*i).is_empty()) {
                 let now = cfg.bar.view(i);
                 // An island without details has nothing to expand.
                 let now = if views(i).contains(&now) { now } else { View::Standard };
@@ -320,7 +358,7 @@ fn rows(l: &mut List, p: Page) {
                         (name, v == now, Rc::new(move |c: &mut Config| c.bar.set_view(i, v)) as Change)
                     })
                     .collect();
-                l.pick(island_name(i), "", &items);
+                l.pick(&name_of(&cfg.bar, i), super::bar::cramped(st, l.ui.ctx, i), &items);
             }
             l.section(tr("In the clock and status"));
             parts(
@@ -336,15 +374,15 @@ fn rows(l: &mut List, p: Page) {
                 |c, p| c.bar.flip_status(p),
                 |c| &mut c.bar.status,
             );
-            if cfg.bar.order.contains(&Island::System) {
+            if cfg.bar.has(Island::System) {
                 l.section(tr("In the system monitor"));
                 parts(l, &cfg.bar.metrics, &Metric::ALL, |m| (metric_name(m), ""), |m| cfg.bar.metrics.contains(&m), |c, m| c.bar.flip_metric(m), |c| &mut c.bar.metrics);
             }
-            if cfg.bar.order.contains(&Island::Av) {
+            if cfg.bar.has(Island::Av) {
                 l.section(tr("In audio and video"));
                 parts(l, &cfg.bar.av, &Av::ALL, |p| (super::av::name(p), ""), |p| cfg.bar.av.contains(&p), |c, p| c.bar.flip_av(p), |c| &mut c.bar.av);
             }
-            if cfg.bar.order.contains(&Island::Wellness) {
+            if cfg.bar.has(Island::Wellness) {
                 l.section(tr("In wellness"));
                 let n = st.well.checks.len();
                 for (i, k) in st.well.checks.iter().enumerate() {
@@ -352,25 +390,26 @@ fn rows(l: &mut List, p: Page) {
                     l.part(super::wellness::name(&k.kind), "", k.on, Act::Check(i, Do::Flip), to(i > 0, true), to(i + 1 < n, false));
                 }
             }
-            if cfg.bar.order.contains(&Island::Randomizer) {
+            if cfg.bar.has(Island::Randomizer) {
                 l.section(tr("In the randomizer"));
                 l.toggle(tr("Animations"), tr("Even if they are off in Windows"), cfg.randomizer.animate, |c| c.randomizer.animate ^= true);
             }
-            if cfg.bar.order.contains(&Island::Pet) {
+            if cfg.bar.has(Island::Pet) {
                 l.section(tr("With the pet"));
                 l.toggle(tr("Let it talk"), tr("In a bubble above the bar, every few minutes and when it needs something"), cfg.pet.talk, |c| c.pet.talk ^= true);
                 l.toggle(tr("Let it move"), tr("Even if animations are off in Windows"), cfg.pet.animate, |c| c.pet.animate ^= true);
                 l.toggle(tr("Earn by typing"), tr("One Wuwabuck for six keys, in any program. Only their number is counted, never which ones"), cfg.pet.typing, |c| c.pet.typing ^= true);
                 l.toggle(tr("Rare surprises"), tr("The pony can be scary and loud, but hardly ever"), cfg.pet.fright, |c| c.pet.fright ^= true);
             }
-            if cfg.bar.order.contains(&Island::Journal) {
+            if cfg.bar.has(Island::Journal) {
                 l.section(tr("In the journal"));
                 parts(
                     l,
-                    &cfg.journal.order,
+                    &cfg.psyche(),
                     &[],
                     |p| match p {
                         Psyche::Word => (tr("Word of the day"), ""),
+                        Psyche::Tarot if cfg.general.cards == Deck::Saints => (tr("Saint of the day"), tr("One drawn at random for each day")),
                         Psyche::Tarot => (tr("Tarot card"), tr("One drawn at random for each day")),
                         Psyche::Sun => (tr("Sun and seasons"), tr("Its sign of the zodiac, and the next equinox or solstice")),
                         Psyche::Moon => (tr("Phase of the moon"), ""),
@@ -379,15 +418,6 @@ fn rows(l: &mut List, p: Page) {
                     |c, p| c.journal.flip(p),
                     |c| &mut c.journal.order,
                 );
-                if cfg.journal.tarot {
-                    l.field(
-                        tr("Deck of cards"),
-                        tr("A folder with pictures of your own, such as PNG; the name of a file is the name of the card"),
-                        Field::Deck,
-                        &crate::journal::usual_deck().to_string_lossy(),
-                    );
-                    l.button(tr("Change the cards"), tr("Replace the pictures in the folder, or delete them all for the usual deck"), tr("Open the folder"), Act::Journal(Diary::Deck));
-                }
                 l.toggle(tr("Write down voice notes"), tr("On this PC; nothing is sent anywhere"), cfg.journal.transcribe, |c| c.journal.transcribe ^= true);
                 if cfg.journal.transcribe {
                     let (name, what) = (tr("Better transcription"), tr("Whisper hears far better than Windows, and runs on this PC"));
@@ -431,7 +461,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
-            l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Do not disturb"), tr("Nothing pops up on the bar. New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
@@ -531,15 +561,19 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.section(tr("On the bar"));
-            l.pick(
-                tr("How much to show"),
-                tr("A click always shows everything"),
-                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
-            );
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
-            let on = cfg.bar.order.contains(&Island::Ai);
-            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })));
+            let on = cfg.bar.has(Island::Ai);
+            l.switch(
+                tr("Show this island"),
+                "",
+                on,
+                Act::Set(Rc::new(move |c| {
+                    if on == c.bar.has(Island::Ai) {
+                        c.bar.flip(Island::Ai)
+                    }
+                })),
+            );
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
@@ -576,7 +610,7 @@ fn rows(l: &mut List, p: Page) {
             let s = &cfg.services;
             l.section(tr("On the bar"));
             for i in Island::SERVICES {
-                l.switch(island_name(i), "", cfg.bar.order.contains(&i), Act::Set(Rc::new(move |c| c.bar.flip(i))));
+                l.switch(island_name(i), "", cfg.bar.has(i), Act::Set(Rc::new(move |c| c.bar.flip(i))));
             }
             l.section(tr("Cameras"));
             for (i, cam) in s.cameras.iter().enumerate() {
@@ -618,6 +652,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Tell me about new videos and broadcasts"), "", s.youtube_tell, |c| c.services.youtube_tell ^= true);
             l.toggle(tr("Shorts too"), "", s.shorts, |c| c.services.shorts ^= true);
             l.section("ExpressVPN");
+            l.toggle(tr("Hide its notifications"), tr("While its island is on the bar. Those of Windows may stop only after you sign in again."), s.vpn_hush, |c| c.services.vpn_hush ^= true);
             l.note(tr("It is switched by the program that comes with it. Choose the place to connect to in its own window."));
             l.section("Docker");
             l.button("Docker Desktop", &super::services::docker_words(st), tr("Open"), Act::Serve(Serve::DockerWindow));

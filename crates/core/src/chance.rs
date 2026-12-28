@@ -17,6 +17,19 @@ impl Way {
     pub const ALL: [Way; 5] = [Way::Wheel, Way::Dice, Way::Coin, Way::Tarot, Way::Password];
 }
 
+/// What the places of the pulled cards are called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reading {
+    /// First, second, third.
+    #[default]
+    Introspection,
+    /// Past, present, future.
+    Prediction,
+}
+/// More cards than that are not pulled at once.
+pub const PULLS: u8 = 3;
+
 /// One of `n`, each as likely as the others.
 pub fn below(n: usize, next: &mut impl FnMut() -> u32) -> usize {
     let n = n.max(1) as u64;
@@ -28,11 +41,6 @@ pub fn below(n: usize, next: &mut impl FnMut() -> u32) -> usize {
             return (x % n) as usize;
         }
     }
-}
-/// `k` different ones of `n`, in the order they were drawn.
-pub fn draw(n: usize, k: usize, next: &mut impl FnMut() -> u32) -> Vec<usize> {
-    let mut left: Vec<usize> = (0..n).collect();
-    (0..k.min(n)).map(|_| left.remove(below(left.len(), next))).collect()
 }
 
 /// More than that could not be told apart.
@@ -125,13 +133,16 @@ pub struct RandomCfg {
     pub options: Vec<String>,
     pub dice: u8,
     pub sides: u8,
+    /// How many are pulled at once.
+    pub cards: u8,
+    pub reading: Reading,
     pub password: Recipe,
     /// Whether things spin, roll and turn over, whatever Windows says about animations: here they are half the point.
     pub animate: bool,
 }
 impl Default for RandomCfg {
     fn default() -> Self {
-        Self { tab: Way::Wheel, options: vec![], dice: 2, sides: 6, password: Recipe::default(), animate: true }
+        Self { tab: Way::Wheel, options: vec![], dice: 2, sides: 6, cards: PULLS, reading: Reading::default(), password: Recipe::default(), animate: true }
     }
 }
 impl RandomCfg {
@@ -147,6 +158,7 @@ impl RandomCfg {
         if !SIDES.contains(&self.sides) {
             self.sides = 6;
         }
+        self.cards = self.cards.clamp(1, PULLS);
         self.password.length = self.password.length.clamp(LENGTHS.0, LENGTHS.1);
     }
 }
@@ -178,18 +190,6 @@ mod tests {
         assert_eq!(below(1, &mut next), 0);
     }
     #[test]
-    fn cards_are_different() {
-        let mut next = source();
-        for _ in 0..500 {
-            let mut v = draw(78, 3, &mut next);
-            assert!(v.len() == 3 && v.iter().all(|c| *c < 78));
-            v.sort();
-            v.dedup();
-            assert_eq!(v.len(), 3);
-        }
-        assert_eq!(draw(2, 3, &mut next).len(), 2, "a deck of two has no third card");
-    }
-    #[test]
     fn the_wheel_stops_at_the_winner() {
         let mut next = source();
         for n in 1..=MOST {
@@ -212,9 +212,10 @@ mod tests {
         assert!(!add(&mut o, "  ,SOUP"));
         add(&mut o, &(0..100).map(|n| n.to_string()).collect::<Vec<_>>().join(","));
         assert_eq!(o.len(), MOST);
-        let mut c = RandomCfg { options: vec!["a".into(), "A".into(), " ".into(), "b, c".into()], dice: 0, sides: 7, ..Default::default() };
+        let mut c = RandomCfg { options: vec!["a".into(), "A".into(), " ".into(), "b, c".into()], dice: 0, sides: 7, cards: 9, ..Default::default() };
         c.password.length = 200;
         c.repair();
+        assert_eq!(c.cards, 3);
         assert_eq!((c.options, c.dice, c.sides, c.password.length), (vec!["a".to_string(), "b, c".into()], 1, 6, 64));
     }
     #[test]

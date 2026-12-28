@@ -52,7 +52,7 @@ fn card(st: &State, sh: &Shared) -> f32 {
     }
 }
 fn length(st: &State) -> f32 {
-    let set = if st.phrase().is_some() { 30.0 + 44.0 + 6.0 + ROW * 2.0 } else { 0.0 };
+    let set = if st.phrase().is_some() { 30.0 + 44.0 + 6.0 + ROW } else { 0.0 };
     set + 30.0 + others().len().div_ceil(4) as f32 * 42.0 + 4.0
 }
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
@@ -108,14 +108,10 @@ pub fn body(ui: &mut Ui) {
         });
         ui.segments(a.cut_top(44.0).inset(0.0, 4.0), &every);
         a.cut_top(6.0);
-        type Flip = fn(&mut Config);
-        let rows: [(&str, bool, Flip); 2] = [(tr("Show what it means"), cfg.meaning, |c| c.language.meaning ^= true), (tr("Read new ones aloud"), cfg.aloud, |c| c.language.aloud ^= true)];
-        for (l, on, f) in rows {
-            let r = a.cut_top(ROW).inset(0.0, 3.0);
-            ui.p.fill(r, 14.0, c.card);
-            ui.text(l, r.inset(14.0, 0.0), 13.0, 400, c.text);
-            ui.toggle(r, 14.0, 14.0, on, l, Act::Set(Rc::new(f)));
-        }
+        let (r, l) = (a.cut_top(ROW).inset(0.0, 3.0), tr("Show what it means"));
+        ui.p.fill(r, 14.0, c.card);
+        ui.text(l, r.inset(14.0, 0.0), 13.0, 400, c.text);
+        ui.toggle(r, 14.0, 14.0, cfg.meaning, l, Act::Set(Rc::new(|c: &mut Config| c.language.meaning ^= true)));
     }
     head(ui, &mut a, tr("I want to learn"));
     chips(ui, &mut a, 4, others().into_iter().map(|l| (name(l).to_string(), cfg.learn == l, Act::Lesson(Lesson::Learn(l)))).collect());

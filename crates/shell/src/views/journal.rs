@@ -4,7 +4,7 @@ use crate::journal::midnight;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::Psyche;
+use smooth_core::config::{Deck, Psyche};
 use smooth_core::date::{countdown, Date};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::{journal, psyche, rect, Rect};
@@ -85,9 +85,9 @@ fn lit(m: psyche::Moon) -> String {
 }
 /// All of it in words, for those who cannot see the island.
 pub fn sky(st: &State) -> String {
-    let (day, j) = (st.today(), &st.cfg.journal);
+    let day = st.today();
     let mut v = vec![];
-    for p in j.parts() {
+    for p in st.cfg.parts() {
         match p {
             Psyche::Word => v.push(psyche::word(day).word.to_string()),
             Psyche::Sun => v.push(sign_name(psyche::sky(day, &midnight).sign).into()),
@@ -101,7 +101,7 @@ pub fn sky(st: &State) -> String {
 /// The lines above the entry. The sun and the moon share one if they are neighbours.
 fn lines(st: &State) -> Vec<Vec<Psyche>> {
     let mut v: Vec<Vec<Psyche>> = vec![];
-    for p in st.cfg.journal.parts().filter(|p| *p != Psyche::Tarot || st.journal.card.is_some()) {
+    for p in st.cfg.parts().filter(|p| *p != Psyche::Tarot || st.journal.card.is_some()) {
         let sky = |p: &Psyche| matches!(p, Psyche::Sun | Psyche::Moon);
         match v.last_mut() {
             Some(l) if sky(&p) && l.iter().all(sky) => l.push(p),
@@ -243,7 +243,8 @@ fn tarot(ui: &mut Ui, r: Rect, card: &Card) {
     }
     r.cut_left(14.0);
     r.cut_top(8.0);
-    ui.text(tr("Card of the day"), r.cut_top(18.0), 11.5, 400, c.faint);
+    let label = if st.cfg.general.cards == Deck::Saints { tr("Saint of the day") } else { tr("Card of the day") };
+    ui.text(label, r.cut_top(18.0), 11.5, 400, c.faint);
     ui.text(&card.name, r.cut_top(24.0), 15.0, 600, c.text);
     ui.para(psyche::card_meaning(&card.name).unwrap_or(""), r, 12.5, c.dim);
 }

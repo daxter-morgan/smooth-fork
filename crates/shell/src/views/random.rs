@@ -1,13 +1,14 @@
-//! The panel of the randomizer: a wheel, dice, a coin, three cards and passwords. Everything but the wheel
+//! The panel of the randomizer: a wheel, dice, a coin, cards and passwords. Everything but the wheel
 //! is painted anew for each moment of its movement; `Chance::secs` says which one it is.
 use super::calm::chips;
 use super::widgets::{title, PAD};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Painter;
-use smooth_core::chance::{Way, DICE, LENGTHS, MOST, SIDES};
+use smooth_core::chance::{Reading, Way, DICE, LENGTHS, MOST, PULLS, SIDES};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::i18n::tr;
+use smooth_core::config::Deck;
+use smooth_core::i18n::{plural, tr};
 use smooth_core::{psyche, rect, Rect};
 use std::f32::consts::{PI, TAU};
 
@@ -18,11 +19,12 @@ const CARD: (f32, f32) = (122.0, 211.0);
 /// Of a character of the password.
 const CELL: (f32, f32) = (17.0, 30.0);
 
-fn tab_name(t: Way) -> &'static str {
+fn tab_name(st: &State, t: Way) -> &'static str {
     match t {
         Way::Wheel => tr("Wheel"),
         Way::Dice => tr("Dice"),
         Way::Coin => tr("Coin"),
+        Way::Tarot if st.cfg.general.cards == Deck::Saints => tr("Saints"),
         Way::Tarot => tr("Tarot"),
         Way::Password => tr("Password"),
     }
@@ -40,6 +42,23 @@ pub fn last(st: &State) -> Option<String> {
         Way::Tarot | Way::Password => None,
     }
 }
+/// What it is set to, and what came of it. Passwords are not told here either.
+pub fn now(st: &State) -> String {
+    let r = &st.cfg.randomizer;
+    let came = last(st);
+    let what = match r.tab {
+        Way::Wheel if r.options.is_empty() => String::new(),
+        Way::Wheel => came.unwrap_or_else(|| plural(r.options.len() as u64, "option", "options", ["opcja", "opcje", "opcji"])),
+        Way::Dice => came.map_or(format!("{}d{}", r.dice, r.sides), |t| format!("{}d{} = {t}", r.dice, r.sides)),
+        Way::Coin => came.unwrap_or_default(),
+        Way::Tarot => match &st.chance.cards[..] {
+            [] => plural(r.cards as u64, "card", "cards", ["karta", "karty", "kart"]),
+            all => all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "),
+        },
+        Way::Password => plural(r.password.length as u64, "character", "characters", ["znak", "znaki", "znaków"]),
+    };
+    [tab_name(st, r.tab), &what].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ")
+}
 fn total(d: &[u8]) -> u32 {
     d.iter().map(|x| *x as u32).sum()
 }
@@ -55,7 +74,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         Way::Wheel => 700.0,
         Way::Dice => 500.0,
         Way::Coin => 470.0,
-        Way::Tarot => 500.0,
+        Way::Tarot => 590.0,
         Way::Password => 498.0,
     };
     (W, h.min(ctx.h - 90.0))
@@ -66,13 +85,15 @@ pub fn draw(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
     title(ui, &mut a, tr("Randomizer"), "");
     let now = st.cfg.randomizer.tab;
-    ui.segments(a.cut_top(36.0), &Way::ALL.map(|t| (tab_name(t).to_string(), t == now, Act::Random(Random::Show(t)))));
+    let tabs = Way::ALL.into_iter().filter(|t| *t != Way::Tarot || st.cfg.general.cards != Deck::None);
+    let tabs: Vec<_> = tabs.map(|t| (tab_name(st, t).to_string(), t == now, Act::Random(Random::Show(t)))).collect();
+    ui.segments(a.cut_top(36.0), &tabs);
     a.cut_top(12.0);
     match now {
         Way::Wheel => wheel_tab(ui, a),
         Way::Dice => dice_tab(ui, a),
         Way::Coin => coin_tab(ui, a),
-        Way::Tarot => tarot_tab(ui, a),
+        Way::Tarot => cards_tab(ui, a),
         Way::Password => password_tab(ui, a),
     }
 }
@@ -340,42 +361,141 @@ fn coin(p: &mut Painter, heads: bool) {
     }
 }
 
-// Three cards.
+// Cards.
 
-fn tarot_tab(ui: &mut Ui, mut a: Rect) {
+/// What the places of so many cards are called.
+fn places(r: Reading, n: usize) -> Vec<&'static str> {
+    match (r, n) {
+        (Reading::Introspection, _) => [tr("1st pull"), tr("2nd pull"), tr("3rd pull")][..n].to_vec(),
+        // What is, then where it goes, and only then where it came from.
+        (_, 1) => vec![tr("Present")],
+        (_, 2) => vec![tr("Present"), tr("Future")],
+        _ => vec![tr("Past"), tr("Present"), tr("Future")],
+    }
+}
+fn cards_tab(ui: &mut Ui, mut a: Rect) {
+    let (st, r) = (ui.st, &ui.st.cfg.randomizer);
+    let ch = &st.chance;
+    let mut top = a.cut_top(36.0);
+    let few: Vec<_> = (1..=PULLS).map(|n| (n.to_string(), n == r.cards, Act::Random(Random::Cards(n)))).collect();
+    let from = ui.out.spots.len();
+    ui.segments(top.cut_left(132.0), &few);
+    for (s, n) in ui.out.spots[from..].iter_mut().zip(1..) {
+        s.label = plural(n, "card", "cards", ["karta", "karty", "kart"]);
+    }
+    top.cut_left(10.0);
+    let ways = [(tr("Introspection"), Reading::Introspection), (tr("Prediction"), Reading::Prediction)];
+    ui.segments(top, &ways.map(|(l, w)| (l.to_string(), w == r.reading, Act::Random(Random::Reading(w)))));
+    a.cut_top(12.0);
+    let foot = a.cut_bottom(42.0);
+    a.cut_bottom(8.0);
+    let line = a.cut_bottom(26.0);
+    a.cut_bottom(4.0);
+    if ch.cards.is_empty() {
+        canvas(ui, a);
+        let ready = ch.ink.enough();
+        let (label, kind) = if ready { (plural(r.cards as u64, "card", "cards", ["kartę", "karty", "kart"]), Kind::Primary) } else { (String::new(), Kind::Normal) };
+        let label = if ready { format!("{} {label}", tr("Pull")) } else { tr("Draw something first").to_string() };
+        ui.button(foot, None, &label, kind, Act::Random(Random::Pull));
+    } else {
+        pulled(ui, a);
+        ui.button(foot, None, tr("Draw again"), Kind::Primary, Act::Random(Random::Wipe));
+    }
+    measures(ui, line);
+}
+/// Where the drawing is made that chooses the cards.
+fn canvas(ui: &mut Ui, a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.p.fill(a, 16.0, c.well);
+    ui.p.stroke(a, 16.0, 1.0, c.track);
+    let ink = &st.chance.ink;
+    if ink.is_empty() {
+        ui.p.icon(g::BRUSH, rect(a.x, a.cy() - 46.0, a.w, 30.0), 24.0, c.faint);
+        ui.center(tr("Draw or write anything here"), rect(a.x, a.cy() - 8.0, a.w, 22.0), 14.0, 600, c.dim);
+        ui.center(tr("How you draw it chooses the cards"), rect(a.x, a.cy() + 14.0, a.w, 20.0), 12.5, 400, c.faint);
+    }
+    for s in &ink.strokes {
+        let at: Vec<_> = s.iter().map(|p| (a.x + p.x, a.y + p.y)).collect();
+        match at[..] {
+            [(x, y)] => ui.p.circle(x, y, 1.6, c.accent),
+            _ => ui.p.line(&at, 2.8, c.accent),
+        }
+    }
+    ui.spot(a, tr("Draw with the mouse to choose the cards"), 16.0, Act::Slide(Slide::Ink)).glow = None;
+}
+/// What the drawing comes to, and which order of the cards that is.
+fn measures(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let ch = &st.chance;
-    ui.button(a.cut_bottom(42.0), None, if ch.cards.is_empty() { tr("Pull three cards") } else { tr("Pull again") }, Kind::Primary, Act::Random(Random::Pull));
-    a.cut_bottom(8.0);
+    if ch.ink.is_empty() {
+        return;
+    }
+    if ch.cards.is_empty() {
+        ui.icon_button(a.cut_right(26.0), g::DELETE, tr("Clear the canvas"), Act::Random(Random::Wipe)).tip = Some(tr("Clear the canvas").into());
+    }
+    let t = ch.ink.traits();
+    let strokes = plural(t.lengths.len() as u64, "stroke", "strokes", ["kreska", "kreski", "kresek"]);
+    let long = t.lengths.iter().sum::<u64>() / 10;
+    let mut text = format!("{strokes} · {} {long} · {} × {}", tr("length"), t.width / 10, t.height / 10);
+    if ch.cards.is_empty() {
+        text += &format!(" · {}", plural(t.corners, "corner", "corners", ["róg", "rogi", "rogów"]));
+    } else {
+        text += &format!("  →  {} {} {}", grouped(ch.order.0), tr("of"), grouped(ch.order.1));
+    }
+    let mut style = Ui::style(12.0, 400, c.dim, smooth_compose::Align::Center);
+    if ch.cards.is_empty() {
+        style.align = smooth_compose::Align::Left;
+        a.cut_left(4.0);
+    }
+    ui.p.text(&text, a, style);
+}
+/// `456 456`, with narrow spaces.
+fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut v = String::new();
+    for (i, d) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            v.push('\u{202f}');
+        }
+        v.push(d);
+    }
+    v
+}
+fn pulled(ui: &mut Ui, a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let ch = &st.chance;
     let secs = ch.secs();
-    let area = a;
-    for (i, cell) in a.columns(3, 10.0).into_iter().enumerate() {
-        let mut cell = cell;
+    let n = ch.cards.len();
+    let names = places(st.cfg.randomizer.reading, n);
+    // Fewer cards leave more room for what is said about them.
+    let w = [280.0, 206.0, (a.w - 20.0) / 3.0][n - 1];
+    let left = a.cx() - (w * n as f32 + 10.0 * (n - 1) as f32) / 2.0;
+    for (i, k) in ch.cards.iter().enumerate() {
+        let mut cell = rect(left + i as f32 * (w + 10.0), a.y, w, a.h);
         let at = cell.cut_top(CARD.1).center(CARD.0, CARD.1);
-        let card = ch.cards.get(i);
         // They are dealt from the right, one after another, and turned over once all lie there.
         let dealt = ease((secs - i as f32 * 0.14) / 0.5);
         let over = ((secs - 0.85 - i as f32 * 0.42) / 0.5).clamp(0.0, 1.0);
-        let r = at.offset((1.0 - dealt) * (area.right() - at.x + 40.0), 0.0);
-        let front = card.filter(|_| over >= 0.5);
+        let r = at.offset((1.0 - dealt) * (a.right() - at.x + 40.0), 0.0);
         // Asking for the picture early has it here in time.
-        let picture = card.and_then(|k| st.icon(&k.key));
+        let picture = st.icon(&k.key);
         let half = (over * PI).cos().abs().max(0.02);
         let grow = 1.0 + arch(over) * 0.06;
-        if card.is_none() || dealt > 0.0 {
-            ui.p.turned(r, (1.0 - dealt) * 24.0, (half * grow, grow), |p| match front {
-                Some(k) => face(p, &c, k, picture.as_deref()),
-                None => back(p, &c),
+        if dealt > 0.0 {
+            ui.p.turned(r, (1.0 - dealt) * 24.0, (half * grow, grow), |p| match over >= 0.5 {
+                true => face(p, &c, k, picture.as_deref()),
+                false => back(p, &c, st.cfg.general.cards == Deck::Saints),
             });
         }
-        let shown = if card.is_some() { ((over - 0.6) / 0.4).clamp(0.0, 1.0) } else { 0.0 };
         cell.cut_top(8.0);
-        ui.center([tr("Past"), tr("Present"), tr("Future")][i], cell.cut_top(17.0), 11.5, 400, c.faint);
-        if let Some(k) = card.filter(|_| shown > 0.0) {
+        ui.center(names[i], cell.cut_top(17.0), 11.5, 400, c.faint);
+        let shown = ((over - 0.6) / 0.4).clamp(0.0, 1.0);
+        if shown > 0.0 {
             let see = |x: Color| x.alpha(x.a * shown);
-            ui.center(&k.name, cell.cut_top(21.0), 13.0, 600, see(c.text));
-            let st = smooth_compose::TextStyle { wrap: true, ..Ui::style(11.5, 400, see(c.dim), smooth_compose::Align::Center) };
-            ui.p.text(psyche::card_meaning(&k.name).unwrap_or(""), cell.inset(2.0, 0.0), st);
+            let style = |size, weight, col| smooth_compose::TextStyle { wrap: true, ..Ui::style(size, weight, see(col), smooth_compose::Align::Center) };
+            let high = ui.p.height(&k.name, 13.0, 600, cell.w).min(38.0);
+            ui.p.text(&k.name, cell.cut_top(high + 3.0), style(13.0, 600, c.text));
+            ui.p.text(psyche::card_meaning(&k.name).unwrap_or(""), cell.inset(2.0, 0.0), style(11.5, 400, c.dim));
         }
     }
 }
@@ -395,7 +515,7 @@ fn face(p: &mut Painter, c: &Palette, k: &Card, picture: Option<&smooth_compose:
         }
     }
 }
-fn back(p: &mut Painter, c: &Palette) {
+fn back(p: &mut Painter, c: &Palette, saints: bool) {
     let a = p.area();
     let (h, ..) = c.accent.hsl();
     p.fill_gradient(a, 8.0, &[(0.0, Color::from_hsl(h, 0.4, 0.34)), (1.0, Color::from_hsl(h + 30.0, 0.45, 0.2))], false);
@@ -422,7 +542,13 @@ fn back(p: &mut Painter, c: &Palette) {
             .collect()
     };
     p.arc(a.cx(), a.cy(), 38.0, 0.8, 0.0, 1.0, gold.alpha(0.5));
-    p.polygon(&star(a.cx(), a.cy(), 32.0), gold.alpha(0.85));
+    if saints {
+        let (x, y) = (a.cx(), a.cy());
+        p.fill(rect(x - 2.5, y - 28.0, 5.0, 56.0), 1.5, gold.alpha(0.85));
+        p.fill(rect(x - 17.0, y - 13.0, 34.0, 5.0), 1.5, gold.alpha(0.85));
+    } else {
+        p.polygon(&star(a.cx(), a.cy(), 32.0), gold.alpha(0.85));
+    }
     for (x, y) in [(24.0, 26.0), (a.w - 24.0, 26.0), (24.0, a.h - 26.0), (a.w - 24.0, a.h - 26.0)] {
         p.polygon(&star(x, y, 8.0), gold.alpha(0.6));
     }

@@ -14,7 +14,7 @@ const FOOT: f32 = 132.0;
 const AHEAD: [i64; 5] = [0, 1, 3, 7, 14];
 
 /// The next ones first, and those switched off at the end; with their places in the file.
-fn sorted(st: &State) -> Vec<(usize, &Due)> {
+pub fn sorted(st: &State) -> Vec<(usize, &Due)> {
     let mut v: Vec<_> = st.dues.iter().enumerate().collect();
     v.sort_by_key(|(_, d)| (!d.on, d.next(), d.minutes));
     v

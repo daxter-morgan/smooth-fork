@@ -47,9 +47,20 @@ pub struct Cargo {
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
+    }
+}
+/// The island a panel belongs to.
+pub fn home(w: &What) -> Island {
+    match w {
+        What::Widget(i) => *i,
+        What::System(_) => Island::System,
+        What::Av(_) => Island::Av,
+        What::Weather | What::Quick(_) => Island::Status,
+        What::Windows(_) | What::Start => Island::Apps,
+        _ => Island::Pill,
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
@@ -189,7 +200,7 @@ impl Overlay {
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
-            ctx: Ctx { apps: 0, metrics: 4, expanded: 0, tight: false, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
+            ctx: Ctx { apps: 0, metrics: 4, expanded: 0, inside: 0, tight: false, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
             scale,
             show,
@@ -362,6 +373,11 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
+        // If its container has shut behind it, it belongs to that.
+        let panel = panel.map(|p| match self.boxed(home(&p.what)) {
+            Some((from, false)) => Panel { from, ..p },
+            _ => p,
+        });
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(&p.what).is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
@@ -594,8 +610,21 @@ impl Overlay {
         let f = self.surface(s)?;
         Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
     }
+    /// Where it is. One in a container that is shut is where that container is.
     pub fn island(&self, i: Island) -> Option<Rect> {
-        self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
+        self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect).or_else(|| self.boxed(i).map(|x| x.0))
+    }
+    /// The button that opens Start, which opens above it.
+    pub fn start(&self) -> Option<Rect> {
+        let s = &self.bar.iter().find(|b| b.0 == Island::Apps)?.1;
+        let b = s.page.out.spots.iter().find(|b| matches!(b.act, Act::Toggle(What::Start)))?;
+        Some(b.r.offset(s.rect.x, s.rect.y))
+    }
+    pub fn in_sight(&self, i: Island) -> bool {
+        self.bar.iter().any(|b| b.0 == i) || self.boxed(i).is_some_and(|x| x.1)
+    }
+    fn boxed(&self, i: Island) -> Option<(Rect, bool)> {
+        self.bar.iter().find_map(|(_, s)| s.page.out.isles.iter().find(|x| x.0 == i).map(|x| (x.1.offset(s.rect.x, s.rect.y), x.2)))
     }
 
     /// The pointer is over the apps, at `x` in units of the interface, or no longer there.

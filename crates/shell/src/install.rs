@@ -68,7 +68,7 @@ fn stop(file: &Path) -> Done {
 }
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
+pub fn install(islands: Option<&str>) -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("smooth.exe"));
@@ -76,6 +76,14 @@ pub fn install() -> Done {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
+    }
+    if let Some(word) = islands {
+        let _ = std::fs::create_dir_all(util::data_dir());
+        match crate::keep::here().begin_with(&smooth_core::islands::from_word(word)) {
+            Ok(true) => {}
+            Ok(false) => log::step("there are settings already, the chosen islands are left out".to_string()),
+            Err(e) => log::error(format!("the chosen islands could not be saved: {e}")),
+        }
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
@@ -126,6 +134,7 @@ pub fn uninstall() -> Done {
     taskbar::restore();
     smooth_platform::audio::give_back();
     smooth_platform::camera::give_back();
+    smooth_platform::notify::silence(false, &smooth_core::services::VPN_SENDERS, smooth_core::services::from_vpn);
     let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());

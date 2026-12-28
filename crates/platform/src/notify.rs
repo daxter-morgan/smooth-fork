@@ -1,5 +1,6 @@
 //! Notifications that other apps show.
 use crate::sqlite::Db;
+use crate::util::{reg_delete, reg_keys, reg_set_u32, reg_u32};
 use crate::Post;
 use smooth_core::toast::{face, lines, Face};
 use std::collections::HashSet;
@@ -8,6 +9,7 @@ use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
@@ -86,6 +88,35 @@ fn ask(n: &UserNotification) -> Result<Note> {
     })
 }
 
+/// Where Windows keeps its switch for every sender, the same that *Settings → Notifications* shows.
+const SWITCHES: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
+/// Says that it was us who switched one off.
+const OURS: &str = "SwitchedOffBySmooth";
+
+/// Let Windows show nothing from these senders, or give back what we took. `known` are switched off even if they
+/// have never said anything. Windows may only look at it again when the user signs in the next time.
+pub fn silence(on: bool, known: &[&str], theirs: impl Fn(&str) -> bool) {
+    silence_in(SWITCHES, on, known, theirs);
+}
+fn silence_in(base: &str, on: bool, known: &[&str], theirs: impl Fn(&str) -> bool) {
+    let mut all: Vec<String> = reg_keys(HKEY_CURRENT_USER, base).into_iter().filter(|k| theirs(k)).collect();
+    all.extend(known.iter().map(|k| k.to_string()));
+    for k in all {
+        let path = format!(r"{base}\{k}");
+        let ours = reg_u32(HKEY_CURRENT_USER, &path, OURS).is_some();
+        if on && reg_u32(HKEY_CURRENT_USER, &path, "Enabled") != Some(0) {
+            // Marked first: what is not marked is never given back.
+            let done = reg_set_u32(HKEY_CURRENT_USER, &path, OURS, 1).and_then(|_| reg_set_u32(HKEY_CURRENT_USER, &path, "Enabled", 0));
+            if done.is_err() {
+                crate::log::warn("a sender of notifications could not be switched off");
+            }
+        } else if !on && ours {
+            reg_delete(HKEY_CURRENT_USER, &path, "Enabled");
+            reg_delete(HKEY_CURRENT_USER, &path, OURS);
+        }
+    }
+}
+
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     crate::util::thread("notifications", move || {
@@ -146,4 +177,26 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn senders_are_silenced_and_given_back() {
+        let base = format!(r"Software\SmoothTest{}", std::process::id());
+        let at = |k: &str| reg_u32(HKEY_CURRENT_USER, &format!(r"{base}\{k}"), "Enabled");
+        for (k, v) in [("Vpn.Old", 1), ("Vpn.OffAnyway", 0), ("Other", 1)] {
+            reg_set_u32(HKEY_CURRENT_USER, &format!(r"{base}\{k}"), "Enabled", v).unwrap();
+        }
+        let go = |on| silence_in(&base, on, &["Vpn.New"], |k| k.starts_with("Vpn"));
+        go(true);
+        go(true);
+        let off = ["Vpn.Old", "Vpn.OffAnyway", "Vpn.New", "Other"].map(at);
+        go(false);
+        let back = ["Vpn.Old", "Vpn.OffAnyway", "Vpn.New", "Other"].map(at);
+        crate::util::reg_delete_tree(HKEY_CURRENT_USER, &base);
+        assert_eq!(off, [Some(0), Some(0), Some(0), Some(1)]);
+        assert_eq!(back, [None, Some(0), None, Some(1)], "what the user switched off stays off");
+    }
 }

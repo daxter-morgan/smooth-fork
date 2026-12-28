@@ -2,10 +2,13 @@
 //! program inside, and its own against the one GitHub keeps for the release. Then the program installs itself, over an
 //! older version if there is one. Settings are left alone, and an older version never replaces a newer one.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod pick;
+use smooth_core::config::Island;
 use smooth_core::i18n::{set_polish, tr};
+use smooth_core::islands;
 use smooth_core::release::{published, setup_file, Version, REPO};
 use smooth_core::APP;
-use smooth_platform::util::{reg_text, sha256, system_look};
+use smooth_platform::util::{data_dir, reg_text, sha256, system_look};
 use smooth_platform::web;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -66,11 +69,11 @@ fn question(there: Option<Version>) -> Result<String, String> {
     }
 }
 
-fn install(program: &[u8]) -> Result<(), String> {
+fn install(program: &[u8], chosen: Option<&[Island]>) -> Result<(), String> {
     // A folder of its own, which must not be there yet: nobody else has put anything into it.
     let dir = std::env::temp_dir().join(format!("smooth-setup-{}-{}", std::process::id(), smooth_platform::util::now()));
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let done = hand_on(&dir.join("smooth.exe"), program);
+    let done = hand_on(&dir.join("smooth.exe"), program, chosen);
     let _ = std::fs::remove_dir_all(&dir);
     done?;
     let there = installed().and_then(|i| std::fs::read(i.1).ok());
@@ -81,10 +84,15 @@ fn install(program: &[u8]) -> Result<(), String> {
     }
 }
 /// The program knows how to install itself, and says itself what went wrong.
-fn hand_on(exe: &Path, program: &[u8]) -> Result<(), String> {
+fn hand_on(exe: &Path, program: &[u8], chosen: Option<&[Island]>) -> Result<(), String> {
     std::fs::write(exe, program).map_err(|e| e.to_string())?;
     // What it starts would otherwise hold on to the output of whoever started this.
-    let ran = Command::new(exe).arg("--install").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let mut run = Command::new(exe);
+    run.arg("--install");
+    if let Some(v) = chosen {
+        run.args([islands::OPTION, &islands::to_word(v)]);
+    }
+    let ran = run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     match ran {
         Ok(s) if s.success() => Ok(()),
         Ok(_) => Err(tr("Smooth could not be installed").into()),
@@ -109,18 +117,31 @@ fn go(quiet: bool, check: bool) -> Result<bool, String> {
         return Ok(true);
     }
     let question = question(installed().map(|i| i.0))?;
+    // Whoever has settings has chosen before.
+    let new = !data_dir().join("config.toml").exists();
+    let mut chosen = None;
     if !quiet {
         let sum = match from {
             Origin::Published => tr("Checked: its SHA-256 is the one published on GitHub."),
             _ => tr("Its SHA-256 could not be compared with the one on GitHub. Go on only if you trust where this file came from."),
         };
-        let then = tr("Smooth starts right after that and takes the place of the Windows taskbar. Your settings stay as they are.");
+        let then = if new {
+            tr("Next you choose the islands to start with. After that Smooth starts and takes the place of the Windows taskbar.")
+        } else {
+            tr("Smooth starts right after that and takes the place of the Windows taskbar. Your settings stay as they are.")
+        };
         let kind = if from == Origin::Published { MB_ICONQUESTION } else { MB_ICONWARNING | MB_DEFBUTTON2 };
         if say(&format!("{question}\n\n{sum}\n\n{then}"), MB_YESNO | kind) != IDYES {
             return Ok(false);
         }
+        if new {
+            chosen = pick::pick().map_err(|e| e.message())?;
+            if chosen.is_none() {
+                return Ok(false);
+            }
+        }
     }
-    install(PROGRAM).map(|_| true)
+    install(PROGRAM, chosen.as_deref()).map(|_| true)
 }
 fn say(text: &str, kind: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(format!("{APP} {}", Version::own().tag())), kind | MB_SETFOREGROUND) }
@@ -132,6 +153,11 @@ fn main() {
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
     set_polish(system_look().polish);
+    // For looking at the window alone. Nothing is installed.
+    if cfg!(debug_assertions) && first == "--pick" {
+        set_polish(std::env::args().nth(2).is_some_and(|l| l == "pl"));
+        return println!("{:?}", pick::pick().map(|v| v.map(|v| islands::to_word(&v))));
+    }
     let (quiet, check) = (first == "--quiet", first == "--check");
     match first.as_str() {
         "" | "--quiet" | "--check" => {}

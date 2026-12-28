@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::due;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -32,6 +33,9 @@ impl App {
         if at.slot == Slot::Menu {
             self.close_menu();
         }
+        if let Slot::Bar(i) = at.slot {
+            self.fold_boxes(i, &a);
+        }
         match a {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
@@ -51,7 +55,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = matches!(w, What::Widget(smooth_core::config::Island::Apps)).then_some(at.from);
+                    let from = matches!(w, What::Widget(Island::Apps)).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -314,6 +318,7 @@ impl App {
             Act::Format(f) => {
                 let _ = self.to.audio.send(audio::Cmd::Format(f));
             }
+            Act::Box(what) => self.boxes(what),
             Act::FoldPins => {
                 self.set(|c| c.bar.fold_pins ^= true);
                 self.windows();
@@ -691,7 +696,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::TwitchId => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::TwitchId | Field::Box(_) => self.set_field(None),
             Field::Choice => self.random(Random::Add),
             // The best one, as in Start.
             Field::Marks => {
@@ -708,6 +713,57 @@ impl App {
             Field::Journal | Field::Voice(_) => {}
         }
     }
+    /// Something was clicked on an island. Containers it is not in shut, and so does its own once a panel opens:
+    /// buttons such as play and mute may be wanted again.
+    fn fold_boxes(&mut self, i: Island, a: &Act) {
+        let opens = match a {
+            Act::None | Act::Slide(_) | Act::Open(What::Menu(_)) => return,
+            Act::Open(_) | Act::Toggle(_) => true,
+            _ => false,
+        };
+        let keep = match i {
+            Island::Container(id) if !opens => Some(id),
+            _ => None,
+        };
+        if self.st.cfg.bar.folds(keep) {
+            self.set(|c| c.bar.fold(keep));
+            self.dirty |= topic::ALL;
+        }
+    }
+    fn boxes(&mut self, what: BoxDo) {
+        match what {
+            BoxDo::Toggle(id) => {
+                // A panel would lose the island it belongs to.
+                if self.panel().is_some() {
+                    self.close(true);
+                }
+                self.st.boxes.remove(&id);
+                self.set(|c| {
+                    if let Some(b) = c.bar.container_mut(id) {
+                        b.open ^= true;
+                    }
+                });
+            }
+            BoxDo::Page(id, first) => {
+                self.close(true);
+                self.st.boxes.insert(id, first);
+            }
+            BoxDo::New => {
+                let mut id = 0;
+                self.set(|c| id = c.bar.add_container(String::new()));
+                self.st.drafts.insert(Field::Box(id), TextBox::default());
+                self.st.box_edit = Some(id);
+            }
+            BoxDo::Edit(id) => self.st.box_edit = Some(id).filter(|i| self.st.box_edit != Some(*i)),
+            BoxDo::Remove(id) => {
+                self.set_field(None);
+                self.set(|c| c.bar.drop_container(id));
+                self.st.boxes.remove(&id);
+                self.st.box_edit = None;
+            }
+        }
+        self.dirty |= topic::ALL;
+    }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
         let Some(f) = self.st.field else { return };
@@ -715,6 +771,11 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Box(id) => self.set(|c| {
+                if let Some(b) = c.bar.container_mut(id) {
+                    b.name = t;
+                }
+            }),
             Field::Folder => {
                 let t = t.trim_matches('"').to_string();
                 if t.is_empty() || std::path::Path::new(&t).is_absolute() {
@@ -730,9 +791,9 @@ impl App {
             Field::Deck => {
                 let t = t.trim_matches('"').to_string();
                 if t.is_empty() || std::path::Path::new(&t).is_absolute() {
-                    self.set(|c| c.journal.deck = t);
+                    self.set(|c| c.set_deck(t));
                 } else {
-                    let old = self.st.cfg.journal.deck.clone();
+                    let old = self.st.cfg.deck().to_string();
                     self.st.drafts.insert(f, TextBox::new(&old));
                 }
             }

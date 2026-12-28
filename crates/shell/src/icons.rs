@@ -29,7 +29,7 @@ pub fn load(key: &str) -> Option<Pixels> {
         return image::load(p, 420).ok();
     }
     if let Some(p) = key.strip_prefix(DECK) {
-        return crate::journal::CARDS.iter().find(|c| c.0 == p).and_then(|c| image::decode(c.1, 420).ok());
+        return crate::journal::CARDS.iter().chain(crate::journal::SAINTS).find(|c| c.0 == p).and_then(|c| image::decode(c.1, 420).ok());
     }
     if let Some(p) = key.strip_prefix("wall:") {
         return image::load(p, 280).ok();

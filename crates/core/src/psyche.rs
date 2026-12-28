@@ -40,9 +40,10 @@ pub fn card_name(file: &str) -> String {
     let name = stem.trim_start_matches(|c: char| c.is_ascii_digit() || " -.".contains(c)).trim();
     if name.is_empty() { stem.trim() } else { name }.to_string()
 }
-/// What a card of the classic deck stands for.
+/// What a card of the classic deck stands for, or who the saint on it was.
 pub fn card_meaning(name: &str) -> Option<&'static str> {
-    include_str!("cards.txt").lines().filter_map(|l| l.split_once('|')).find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1)
+    let all = include_str!("cards.txt").lines().chain(include_str!("saints.txt").lines());
+    all.filter_map(|l| l.split_once('|')).find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1)
 }
 
 /// Days since noon of the 1st of January 2000.

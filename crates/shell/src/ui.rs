@@ -180,6 +180,8 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// The islands in a container, and whether they can be seen. Those that cannot are where its name is.
+    pub isles: Vec<(smooth_core::config::Island, Rect, bool)>,
 }
 
 pub struct Ui<'a, 'p> {
@@ -211,6 +213,8 @@ pub struct Ctx {
     pub metrics: usize,
     /// How many of the islands that are to show all their details have room for it, counted from the pill.
     pub expanded: usize,
+    /// How many islands an open container shows at once.
+    pub inside: usize,
     /// The bar is full: islands leave out what their icons say too.
     pub tight: bool,
     pub monitor: isize,

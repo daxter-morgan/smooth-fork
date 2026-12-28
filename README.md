@@ -21,6 +21,10 @@ screen, at the bottom or at the top, and on the left, in the middle or on the ri
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
+Containers keep the bar tidy: *Settings → Islands* makes as many as you like, each with its own name and the islands you choose. They stay open until you close them, or close by themselves when you go on to another island.
+Click one on the bar to see its islands side by side, and again to hide them. If they do not all fit, the last
+part of it goes on to the next ones.
+
 The wellness island counts how long you have been sitting, how long a video has been playing and how long you have looked at the
 screen, and reminds you of water and of anything else you add. It cannot see you: every now and then it asks whether you still
 sit, and five minutes away from the computer count as having got up.
@@ -29,14 +33,16 @@ The events island is for what comes round: an oil change, a check-up, a filter. 
 calendar every three months, and says so when it is near, until you switch it off. Both lists are encrypted on the disk.
 
 The language island shows a sentence in the language you choose, and another one after a while. Pointing at it tells what it means;
-the speaker reads it aloud, if Windows has a voice for that language (*Settings → Time & language → Speech → Manage voices*).
+the speaker button reads it aloud, and nothing else does, if Windows has a voice for that language (*Settings → Time & language → Speech → Manage voices*).
 
 The bookmarks island lists what is saved in Brave, Chrome, Edge, Vivaldi, Opera, Arc, Firefox and their kin, with the same folders. Type to
 search all of them at once; a link opens in your default browser. They are only read, each time the panel opens. Only pages of the web are listed.
 
-The randomizer leaves it to chance: a wheel with the options you type in, one to twelve dice with four to twenty sides, a coin, three
-tarot cards from the deck of the journal, and passwords. Every option has the same chance; the numbers come from Windows' own source for
-cryptography. A password is made of what you allow, without look-alikes such as `1 l I |` and `0 O o` if you like. Copying it marks it so
+The randomizer leaves it to chance: a wheel with the options you type in, one to twelve dice with four to twenty sides, a coin, one
+to three cards, and passwords. Every option has the same chance; the numbers come from Windows' own source for
+cryptography. Only the cards are chosen by you: draw or write something on the canvas, and the number and lengths of your strokes, the size,
+place and slant of it all, its turns and corners and the time it took become one number, which says which of all possible orders of cards
+you pull. That works the same with any deck. *Introspection* calls the cards 1st, 2nd and 3rd pull, *Prediction* past, present and future. A password is made of what you allow, without look-alikes such as `1 l I |` and `0 O o` if you like. Copying it marks it so
 that clipboard histories leave it out, and Smooth forgets it when the panel closes. It is animated even if
 animations are off in Windows, unless you switch that off under *Settings → Islands*.
 
@@ -55,6 +61,7 @@ Services have islands of their own, and a page in the settings, *Services*:
   [dev.twitch.tv](https://dev.twitch.tv/console/apps/create), paste the ID, and confirm the code. The key to the account is kept encrypted.
 - **YouTube** shows new videos and broadcasts of the channels you add, without an account or a key. News may take a quarter of an hour or so.
 - **ExpressVPN** shows whether it is on, switches it, and starts it if need be, through the `expressvpnctl` that comes with it.
+  ExpressVPN's own notifications are hidden meanwhile, also in Windows; *Settings → Services* brings them back.
 - **Docker** lists the containers of Docker Desktop, running and idle, and starts, stops and restarts them, or opens their page. It talks to
   the engine on this PC only, over its local pipe, and never deletes anything unasked: a container made with `--rm` takes a second click to stop.
 
@@ -67,8 +74,11 @@ which any program can open; it is not encrypted, and it stays when you remove Sm
 the settings can put it elsewhere. A voice note is recorded next to it and then
 written down on this PC: by Windows, or much better by [Whisper](https://github.com/ggml-org/whisper.cpp), which the journal
 offers to download once (200 MB, checked against a fixed SHA-256). Above the page are a word for the day, a tarot card, the sign and
-season of the sun and the phase of the moon; *Settings → Islands* chooses which, their order, and the folder. The cards are the
-[deck of 1909](assets/tarot), in the public domain; for your own, put pictures into *Smooth Tarot* in your user folder.
+season of the sun and the phase of the moon; *Settings → Islands* chooses which, their order, and the folder.
+
+*Settings → General → Cards* decides about the cards in the journal and the randomizer: the tarot, with the star signs and the moon, a deck of
+fifty Christian saints without them, or none of it all. The tarot is the [deck of 1909](assets/tarot), and the saints are
+[old paintings](assets/saints), all in the public domain or given to it. For your own cards, put pictures into *Smooth Tarot* or *Smooth Saints* in your user folder.
 
 The audio and video island shows the output, the microphone, the camera and the screens. One click turns off every microphone, or
 the camera, for all programs and until you turn it on again. For the camera Windows asks permission the first time; then a copy of Smooth in
@@ -150,7 +160,9 @@ Replacing a part of the system is only acceptable if it can never leave you with
 ## Getting it
 
 Download `Smooth-Setup-….exe` from the [latest release](https://github.com/daxter-morgan/smooth-fork/releases/latest) and open it.
-It installs Smooth for your account, without administrator rights, and starts it.
+It installs Smooth for your account, without administrator rights, and starts it. The first time it asks which islands you want,
+with a line about each; without a choice of your own you get the system monitor, audio and video, wellness, the journal, meditation and
+the randomizer. All of them can be switched on, off and set up later under *Settings → Islands*.
 
 **To update,** download the newest installer and open it. It replaces the older version, keeps your settings, and never puts an older version
 over a newer one.
@@ -160,7 +172,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.5.exe
+Get-FileHash .\Smooth-Setup-V1.6.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:

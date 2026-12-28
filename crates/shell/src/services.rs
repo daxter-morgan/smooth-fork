@@ -212,10 +212,20 @@ pub fn is_live(id: &str) -> Option<Live> {
 
 impl App {
     fn on_bar(&self, i: Island) -> bool {
-        self.st.cfg.bar.order.contains(&i)
+        self.st.cfg.bar.has(i)
+    }
+    /// The program of the VPN speaks up whenever it is switched. Windows shows that by itself, so Windows is told.
+    pub fn hush_vpn(&mut self) {
+        let on = self.st.hush_vpn();
+        self.st.notes.retain(|n| !(on && smooth_core::services::from_vpn(&n.aumid)));
+        if !self.run.hands_off {
+            util::thread("hush", move || smooth_platform::notify::silence(on, &smooth_core::services::VPN_SENDERS, smooth_core::services::from_vpn));
+        }
+        self.dirty |= topic::NOTES;
     }
     /// At the start, and whenever the settings have changed.
     pub fn services(&mut self) {
+        self.hush_vpn();
         if self.on_bar(Island::Vpn) != self.desk.vpn.is_some() {
             self.st.vpn = Default::default();
             self.desk.vpn = self.on_bar(Island::Vpn).then(|| vpn::watch(self.link.post(Msg::Vpn)));

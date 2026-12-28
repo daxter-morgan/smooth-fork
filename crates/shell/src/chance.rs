@@ -5,6 +5,8 @@ use crate::views::topic;
 use smooth_core::chance::{self, Way};
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
+use smooth_core::ink::Point;
+use smooth_core::Rect;
 use smooth_platform::{clipboard, util};
 use std::time::{Duration, Instant};
 
@@ -111,8 +113,30 @@ impl App {
                 self.begin(TOSS);
             }
             Random::Pull => {
-                self.st.chance.cards = crate::journal::pull(&self.st, 3, &mut next);
+                if !self.st.chance.ink.enough() {
+                    return;
+                }
+                let (cards, number, of) = crate::journal::pull(&self.st, cfg.cards as usize, self.st.chance.ink.traits().seed());
+                (self.st.chance.cards, self.st.chance.order) = (cards, (number, of));
                 self.begin(PULL);
+            }
+            Random::Cards(n) => {
+                self.set(|c| c.randomizer.cards = n);
+                // The same drawing says what the others are.
+                if !self.st.chance.cards.is_empty() && n != cfg.cards {
+                    self.random(Random::Pull);
+                }
+            }
+            Random::Reading(r) => {
+                // Another question, and another drawing for it.
+                if r != cfg.reading {
+                    self.set(|c| c.randomizer.reading = r);
+                    self.random(Random::Wipe);
+                }
+            }
+            Random::Wipe => {
+                self.st.chance.began = None;
+                self.st.chance.wipe();
             }
             Random::New => {
                 self.st.chance.password = cfg.password.make(&mut next);
@@ -137,6 +161,18 @@ impl App {
                 self.st.chance.copied = self.run.hands_off || clipboard::write_secret(self.link_host(), &self.st.chance.password);
             }
         }
+    }
+    /// The pen touches the canvas `r`, or has moved on it.
+    pub fn draw_ink(&mut self, r: Rect, (x, y): (f32, f32), begins: bool) {
+        let c = &mut self.st.chance;
+        let at = c.inked.get_or_insert_with(Instant::now).elapsed().as_millis() as u32;
+        let p = Point { x: x.clamp(r.x, r.right()) - r.x, y: y.clamp(r.y, r.bottom()) - r.y, at };
+        if begins {
+            c.ink.begin(p);
+        } else if !c.ink.go(p) {
+            return;
+        }
+        self.dirty |= topic::CHANCE;
     }
     /// The slider for the length of the password.
     pub fn password_length(&mut self, v: f32) {

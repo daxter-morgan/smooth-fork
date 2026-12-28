@@ -133,6 +133,11 @@ pub enum Random {
     Roll,
     Toss,
     Pull,
+    /// How many cards at once.
+    Cards(u8),
+    Reading(smooth_core::chance::Reading),
+    /// An empty canvas again.
+    Wipe,
     /// Another password.
     New,
     Copy,
@@ -162,6 +167,11 @@ pub struct Chance {
     pub coin: Option<bool>,
     pub was: bool,
     pub cards: Vec<Card>,
+    /// The drawing that chooses them, and when it was begun.
+    pub ink: smooth_core::ink::Ink,
+    pub inked: Option<Instant>,
+    /// Which of all possible orders of cards it was.
+    pub order: (u64, u64),
     /// Only here, and only while the panel is open.
     pub password: String,
     pub copied: bool,
@@ -174,7 +184,24 @@ impl Chance {
     pub fn forget(&mut self) {
         self.password.clear();
         self.copied = false;
+        self.wipe();
     }
+    pub fn wipe(&mut self) {
+        self.cards.clear();
+        (self.ink, self.inked) = (Default::default(), None);
+    }
+}
+/// What to do with a container of islands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxDo {
+    /// Open or shut it.
+    Toggle(u16),
+    /// If not all of them fit: go on with this one.
+    Page(u16, usize),
+    New,
+    /// In the settings: choose what is in it, or be done with that.
+    Edit(u16),
+    Remove(u16),
 }
 /// What to do with the pet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,6 +489,8 @@ pub enum Field {
     /// A channel on YouTube.
     Channel,
     CameraPage,
+    /// The name of a container.
+    Box(u16),
 }
 impl Field {
     /// Has room for more than one line.
@@ -501,6 +530,9 @@ pub struct Journal {
     pub ear: Ear,
     /// The card of this day, if there is one.
     pub card: Option<Card>,
+    /// The one of today, for the bar, and the day that was.
+    pub daily: Option<Card>,
+    pub daily_on: Option<Date>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
@@ -520,6 +552,8 @@ pub enum Slide {
     Length,
     /// The hand on the pet.
     Rub,
+    /// The pen on the canvas that chooses the cards.
+    Ink,
     Brightness(isize),
     App(String),
     Seek,
@@ -609,6 +643,7 @@ pub enum Act {
     Format(os::audio::Format),
     /// Show the pinned apps, or only those that are open.
     FoldPins,
+    Box(BoxDo),
     /// Turn the cameras on or off.
     Camera(bool),
     Layout(os::display::Layout),
@@ -716,6 +751,7 @@ impl Act {
             Act::BlockInputs(..) => "BlockInputs",
             Act::Format(..) => "Format",
             Act::FoldPins => "FoldPins",
+            Act::Box(..) => "Box",
             Act::Camera(..) => "Camera",
             Act::Layout(..) => "Layout",
             Act::Rate(..) => "Rate",
@@ -939,6 +975,9 @@ pub struct State {
     pub marks: Marks,
     pub chance: Chance,
     pub pet: Pet,
+    /// The first island that a container shows, if it cannot show all, and the one whose content is being chosen.
+    pub boxes: std::collections::HashMap<u16, usize>,
+    pub box_edit: Option<u16>,
     pub twitch: Twitch,
     pub tube: smooth_core::services::Tube,
     pub tube_silent: bool,
@@ -1047,6 +1086,8 @@ impl State {
             marks: Marks::default(),
             chance: Chance::default(),
             pet: Pet::default(),
+            boxes: Default::default(),
+            box_edit: None,
             twitch: Twitch::default(),
             tube: Default::default(),
             tube_silent: false,
@@ -1155,6 +1196,26 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    /// Nobody asked for this message, so it is shown only if the user is not to be left alone.
+    pub fn unasked(&mut self, t: Toast) -> bool {
+        let may = !self.cfg.alerts.do_not_disturb;
+        if may {
+            self.toast = Some(t);
+        }
+        may
+    }
+    /// Take away what is still there when the user wants quiet.
+    pub fn be_quiet(&mut self) {
+        self.toast = None;
+        self.code = None;
+    }
+    /// Whether it is a word of the VPN that nobody wants to see.
+    pub fn hushed(&self, sender: &str) -> bool {
+        self.hush_vpn() && smooth_core::services::from_vpn(sender)
+    }
+    pub fn hush_vpn(&self) -> bool {
+        self.cfg.services.vpn_hush && self.cfg.bar.has(Island::Vpn)
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
@@ -1241,6 +1302,29 @@ mod tests {
         assert!(st.agenda(d.add_months(4)).is_empty());
         st.dues[0].flip(d);
         assert!(st.agenda(d.add_months(3)).is_empty(), "switched off");
+    }
+    #[test]
+    fn quiet_means_nothing_on_the_pill() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: "Mail".into(), title: "Hi".into(), body: String::new(), at: 0, face: None };
+        let toast = || Toast { note: note.clone(), until: Instant::now() + Duration::from_secs(60), to: To::Sender };
+        assert!(st.unasked(toast()) && matches!(st.pill(), Pill::Toast));
+        // It goes at once, and nothing new comes.
+        st.cfg.alerts.do_not_disturb = true;
+        st.be_quiet();
+        assert!(!matches!(st.pill(), Pill::Toast));
+        assert!(!st.unasked(toast()) && !matches!(st.pill(), Pill::Toast));
+    }
+    #[test]
+    fn the_vpn_is_not_heard_while_its_island_is_there() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let who = "ExpressVPN.Desktop.Window";
+        assert!(!st.hushed(who), "without the island it may speak");
+        let id = st.cfg.bar.add_container("Technical".into());
+        st.cfg.bar.stow(id, Island::Vpn);
+        assert!(st.hushed(who) && !st.hushed("Discord"), "in a container it counts as well");
+        st.cfg.services.vpn_hush = false;
+        assert!(!st.hushed(who));
     }
     #[test]
     fn a_holiday_lasts_all_day() {

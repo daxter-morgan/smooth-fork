@@ -4,7 +4,6 @@ use crate::jobs::Msg;
 use crate::state::*;
 use crate::views::topic;
 use smooth_core::calm::{playable, Maker, Sound};
-use smooth_core::config::Island;
 use smooth_core::tongue;
 use smooth_platform::{calm, speak, util};
 use std::path::PathBuf;
@@ -122,16 +121,12 @@ impl App {
         let Some(p) = self.st.phrase().filter(|_| speak::can(&self.st.tongue.voices, &language)) else { return };
         let _ = self.speech.get_or_insert_with(speak::start).send(speak::Line { text: p.text.into(), language, slow });
     }
-    /// Once a minute: is there a new sentence, and is it to be read aloud?
+    /// Once a minute: whether it is time for a new sentence. It comes without a sound; only the buttons read it aloud.
     pub fn next_phrase(&mut self) {
         let turn = tongue::turn(self.st.now, self.st.cfg.language.every);
         if self.st.tongue.last.is_none() && !self.st.cfg.language.learn.is_empty() {
             self.look_for_voices();
         }
-        let new = self.st.tongue.last.replace(turn).is_some_and(|t| t != turn);
-        // Nor does it talk into the quiet of a meditation.
-        if new && self.st.cfg.language.aloud && self.st.cfg.bar.order.contains(&Island::Language) && self.st.calm.on.is_none() && !self.not_now() && util::idle_seconds() < 180 {
-            self.say_phrase(false);
-        }
+        self.st.tongue.last = Some(turn);
     }
 }

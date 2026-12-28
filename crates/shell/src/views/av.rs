@@ -59,6 +59,19 @@ fn users(st: &State, p: Av) -> &[String] {
 pub fn used(st: &State, p: Av) -> bool {
     !users(st, p).is_empty()
 }
+/// What it is: the device by its name, who uses it, or how large the picture is.
+pub fn device(st: &State, p: Av) -> String {
+    let s = &st.sound;
+    let of = |all: &[smooth_platform::audio::Device], id: &str| all.iter().find(|d| d.id == id).map(|d| d.name.clone());
+    let known = match p {
+        _ if used(st, p) => users(st, p).first().map(|id| st.app_name(id)),
+        Av::Output => of(&s.devices, &s.device),
+        Av::Input => of(&s.inputs, &s.input),
+        Av::Camera => None,
+        Av::Screens => st.display.outputs.first().map(|o| format!("{} × {}", o.w, o.h)),
+    };
+    known.filter(|n| !n.is_empty()).unwrap_or_else(|| name(p).into())
+}
 /// How it is, in a word.
 pub fn state(st: &State, p: Av) -> String {
     match p {

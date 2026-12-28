@@ -71,6 +71,30 @@ pub fn docker_color(st: &State) -> Color {
         _ => c.dim,
     }
 }
+/// What the expanded island says: always something, also when nothing is going on.
+pub fn more(st: &State, i: Island, words: &str) -> String {
+    let s = &st.cfg.services;
+    match i {
+        Island::Docker => {
+            let on: Vec<_> = st.docker.engine.all().iter().filter(|c| c.life != Life::Idle).map(|c| c.name.as_str()).collect();
+            match words {
+                "" => tr("One moment…").into(),
+                _ if on.is_empty() => words.into(),
+                _ => format!("{words}: {}", on.join(", ")),
+            }
+        }
+        Island::Youtube if s.youtube.is_empty() => tr("No channels yet").into(),
+        Island::Youtube => {
+            let first = casts(st).first().map(|c| format!("{} – {}", c.0, c.2)).or_else(|| latest(st).first().map(|c| format!("{} – {}", c.channel, c.title)));
+            [words.to_string(), first.unwrap_or_default()].into_iter().filter(|t| !t.is_empty()).reduce(|a, b| format!("{a}: {b}")).unwrap_or_else(|| tr("Nothing new").into())
+        }
+        Island::Twitch if words.is_empty() && !matches!(st.twitch.door, Door::In(_)) => tr("Not signed in").into(),
+        Island::Twitch if words.is_empty() => tr("Nobody is live").into(),
+        // The one the button next to it opens.
+        Island::Cameras if words.is_empty() => s.cameras.get(s.camera).map_or(tr("No cameras yet").into(), |c| c.name.clone()),
+        _ => words.into(),
+    }
+}
 /// It has been told to start, not too long ago.
 fn waking(st: &State) -> bool {
     st.docker.waking.is_some_and(|t| t.elapsed().as_secs() < 180)
