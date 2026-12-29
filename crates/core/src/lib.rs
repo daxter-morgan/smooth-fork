@@ -11,6 +11,8 @@ pub mod docker;
 pub mod due;
 pub mod edit;
 pub mod feeds;
+pub mod gif;
+pub mod gifs;
 pub mod i18n;
 pub mod ics;
 pub mod ink;
@@ -31,6 +33,7 @@ pub mod toast;
 pub mod tongue;
 pub mod usage;
 pub mod wellness;
+pub mod when;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

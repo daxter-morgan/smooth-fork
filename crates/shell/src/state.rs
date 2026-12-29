@@ -4,7 +4,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::calm::Sound;
 use smooth_core::chance::Way;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Island, Metric};
+use smooth_core::config::{Agents, Config, Island, Metric, View};
 use smooth_core::date::Date;
 use smooth_core::due::{Due, Every, Unit};
 use smooth_core::edit::TextBox;
@@ -336,6 +336,47 @@ pub struct Marks {
     /// They have been looked for.
     pub ready: bool,
 }
+/// What to do with GIFs: those that were found by their place, those on the screen by their number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GifDo {
+    Source(smooth_core::gifs::Source),
+    Kind(smooth_core::gifs::Kind),
+    /// The next page, or the one before.
+    Page(bool),
+    Copy(usize),
+    Link(usize),
+    Show(usize),
+    /// Let it be moved, or fix it.
+    Move(u32),
+    Fade(u32),
+    Hide(u32),
+}
+/// The frames of a preview, each with its time in milliseconds.
+pub type Film = Vec<(Rc<Bitmap>, u32)>;
+#[derive(Default)]
+pub struct Gifs {
+    pub keys: smooth_core::gifs::Keys,
+    pub found: Vec<smooth_core::gifs::Gif>,
+    /// By address. An empty one could not be fetched.
+    pub pics: std::collections::HashMap<String, Film>,
+    pub page: u32,
+    pub more: bool,
+    pub busy: bool,
+    /// What went wrong, in the words of the service if it had any.
+    pub error: Option<String>,
+    /// The number of the search, and what it was for.
+    pub turn: u64,
+    pub asked: Option<String>,
+    /// Since when the previews move.
+    pub began: Option<Instant>,
+    /// The one that is being fetched to be copied or shown.
+    pub getting: Option<usize>,
+    /// Those that stand on the screen, those of them that are there already, and those that can be moved.
+    pub out: Vec<smooth_core::gifs::Floating>,
+    pub up: HashSet<u32>,
+    pub moving: HashSet<u32>,
+    pub tries: u32,
+}
 /// What to do with a service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Serve {
@@ -480,8 +521,13 @@ pub enum Field {
     Folder,
     /// Where the cards are.
     Deck,
+    /// How the time is written.
+    Format,
     /// The search in the bookmarks.
     Marks,
+    /// The search for GIFs, and the key of a service that finds them.
+    Gif,
+    GifKey(smooth_core::gifs::Source),
     /// Something for the wheel.
     Choice,
     /// The id of a program at Twitch.
@@ -623,6 +669,8 @@ pub enum Act {
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
+    /// Copy the time as this view shows it.
+    CopyTime(View),
     Day(Date),
     Month,
     EventDelete(usize),
@@ -658,6 +706,7 @@ pub enum Act {
     Lesson(Lesson),
     Serve(Serve),
     Marks(Marking),
+    Gif(GifDo),
     Random(Random),
     Pet(PetDo),
     /// How often the next new one is to come.
@@ -733,6 +782,7 @@ impl Act {
             Act::NoteDismiss(..) => "NoteDismiss",
             Act::NotesClear => "NotesClear",
             Act::CopyCode => "CopyCode",
+            Act::CopyTime(..) => "CopyTime",
             Act::Day(..) => "Day",
             Act::Month => "Month",
             Act::EventDelete(..) => "EventDelete",
@@ -765,6 +815,7 @@ impl Act {
             Act::Lesson(..) => "Lesson",
             Act::Serve(..) => "Serve",
             Act::Marks(..) => "Marks",
+            Act::Gif(..) => "Gif",
             Act::Random(..) => "Random",
             Act::Pet(..) => "Pet",
             Act::Mute => "Mute",
@@ -973,6 +1024,7 @@ pub struct State {
     pub calm: Calm,
     pub tongue: Tongue,
     pub marks: Marks,
+    pub gifs: Gifs,
     pub chance: Chance,
     pub pet: Pet,
     /// The first island that a container shows, if it cannot show all, and the one whose content is being chosen.
@@ -1084,6 +1136,7 @@ impl State {
             calm: Calm::default(),
             tongue: Tongue::default(),
             marks: Marks::default(),
+            gifs: Gifs::default(),
             chance: Chance::default(),
             pet: Pet::default(),
             boxes: Default::default(),
@@ -1135,6 +1188,32 @@ impl State {
             Clock::H24 => true,
             Clock::H12 => false,
         }
+    }
+    /// The time as the bar shows it, for this view. A format of one's own is the same in all of them.
+    pub fn time(&self, v: View) -> String {
+        let f = self.cfg.general.time_format.trim();
+        let own = if f.is_empty() { String::new() } else { self.written(f) };
+        if own.is_empty() {
+            format!("{} {}", self.date(v), self.clock(smooth_core::date::minutes(self.now))).trim().into()
+        } else {
+            own
+        }
+    }
+    /// The date next to the time if nobody has chosen a format.
+    pub fn date(&self, v: View) -> String {
+        let d = Date::of(self.now);
+        match v {
+            View::Minimal => String::new(),
+            View::Standard => format!("{} {}", smooth_core::i18n::weekday_short(d.weekday()), d.d),
+            View::Expanded => smooth_core::i18n::long_date(d),
+        }
+    }
+    /// This moment in a format of Microsoft's.
+    pub fn written(&self, f: &str) -> String {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_millis());
+        // Rounded: the two clocks are not read at the same moment.
+        let ahead = ((self.now - os::util::now()) as f64 / 900.0).round() as i64 * 15;
+        smooth_core::when::write(f, smooth_core::when::When { secs: self.now, ms, ahead }, smooth_core::i18n::polish(), self.h24())
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())

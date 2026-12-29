@@ -267,6 +267,8 @@ mod tests {
     #[test]
     fn every_view_makes_a_difference() {
         use smooth_core::config::{Deck, View};
+        // Without COM of its own it borrows that of another test, and crashes once that one is over.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let sh = shared();
         // With plenty to show, without anything at all, and without the cards.
         let mut plain = screen(0.0, 0.0).1;

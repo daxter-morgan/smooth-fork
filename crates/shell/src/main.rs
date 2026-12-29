@@ -4,6 +4,7 @@ mod app;
 mod chance;
 mod clips;
 mod drop;
+mod gifs;
 mod guard;
 mod icons;
 mod input;

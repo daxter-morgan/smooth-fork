@@ -367,6 +367,15 @@ impl App {
             Act::Serve(what) => self.serve(what),
             Act::Random(what) => self.random(what),
             Act::Pet(what) => self.pet(what),
+            Act::Gif(what) => self.gif(what),
+            Act::CopyTime(v) => {
+                self.st.now = util::local_now();
+                let t = self.st.time(v);
+                if self.copy(&t) {
+                    self.say(tr("Copied"), &t);
+                }
+                self.dirty |= topic::TIME;
+            }
             Act::Marks(Marking::Into(i)) => self.go_to_marks(|p| p.push(i)),
             Act::Marks(Marking::Back) => self.go_to_marks(|p| p.truncate(p.len().saturating_sub(1))),
             Act::Mute => {
@@ -696,8 +705,10 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::TwitchId | Field::Box(_) => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::Format | Field::TwitchId | Field::Box(_) => self.set_field(None),
             Field::Choice => self.random(Random::Add),
+            Field::Gif => self.find_gifs(0),
+            Field::GifKey(_) => self.set_field(None),
             // The best one, as in Start.
             Field::Marks => {
                 let url = smooth_core::bookmarks::find(&self.st.marks.all, &text, 1).first().map(|f| f.url.to_string());
@@ -798,6 +809,8 @@ impl App {
                 }
             }
             Field::TwitchId => self.set(|c| c.services.twitch_id = t),
+            Field::Format => self.set(|c| c.general.time_format = t),
+            Field::GifKey(s) => self.gif_key(s, t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

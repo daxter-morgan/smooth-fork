@@ -256,6 +256,50 @@ fn main() {
                     println!("{i}: {}, {} at the top, {} links", s.browser, s.marks.len(), smooth_core::bookmarks::count(&s.marks));
                 }
             }
+            // Looks for a GIF, and lets it stand in a corner of the screen for a moment.
+            "gifs" => {
+                use smooth_core::gifs::{answer, ask, Kind, Source};
+                use windows::Win32::Foundation::POINT;
+                use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, WindowFromPoint};
+                let (code, s) = web::ask(&ask(Source::Commons, Kind::Gifs, "", "newton cradle", 0, false), &[], None).unwrap_or_default();
+                let (found, more) = answer(Source::Commons, &s).unwrap_or_default();
+                println!("{code}, {} found, more: {more}, in {:?}", found.len(), t.elapsed());
+                // The search may be too busy; what comes after it can be tried all the same.
+                let known = smooth_core::gifs::own("https://commons.wikimedia.org/wiki/Special:FilePath/Newtons%20cradle.gif");
+                let found = if found.is_empty() { known.into_iter().collect() } else { found };
+                let mut last = None;
+                for g in found.iter().take(4) {
+                    let t = Instant::now();
+                    let Ok(b) = web::fetch(&g.small, 6 << 20, |_| ()) else { continue };
+                    let (size, took) = (b.len(), t.elapsed());
+                    let film = image::film(b.clone(), 180, 14).unwrap_or_default();
+                    println!("{}: {size} bytes in {took:?}, {} frames, with them {:?}", g.title, film.len(), t.elapsed());
+                    if film.len() > 1 {
+                        last = Some(b);
+                    }
+                }
+                let (Some(bytes), Some(m)) = (last, util::monitors().into_iter().find(|m| m.primary)) else { return };
+                let (x, y) = (m.x + m.w - 260, m.y + 60);
+                let who = || unsafe {
+                    let mut c = [0u16; 64];
+                    let n = GetClassNameW(WindowFromPoint(POINT { x: x + 80, y: y + 40 }), &mut c);
+                    String::from_utf16_lossy(&c[..n as usize])
+                };
+                println!("under the point before: {}", who());
+                let f = float::Floats::start(show("float"));
+                f.send(float::Cmd::Put(float::Show { id: 1, bytes, x, y, w: 200, fade: 100, loose: false }));
+                wait(1500);
+                println!("while it is fixed: {}", who());
+                f.send(float::Cmd::Loose(1, true));
+                wait(700);
+                println!("while it is loose: {}", who());
+                f.send(float::Cmd::Loose(1, false));
+                wait(700);
+                println!("fixed again: {}", who());
+                f.send(float::Cmd::Remove(1));
+                wait(300);
+                println!("taken away: {}", who());
+            }
             // Only listens, unless it is given the id of a container and an order for it.
             "docker" => {
                 use smooth_core::docker::Order::*;

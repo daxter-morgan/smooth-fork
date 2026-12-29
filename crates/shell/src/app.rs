@@ -92,6 +92,12 @@ pub enum Tick {
     /// Who is live, and what is new?
     Twitch,
     Tube,
+    /// The seconds of the clock, if it shows any.
+    Time,
+    /// The next moment of the previews, a pause in typing, and those that stood on the screen come back.
+    Gif,
+    GifSearch,
+    GifBack,
     /// The next picture of the pet.
     Pet,
     /// What it said has been read.
@@ -206,6 +212,8 @@ pub struct App {
     pub calm: Option<Sender<smooth_platform::calm::Cmd>>,
     pub speech: Option<Sender<smooth_platform::speak::Line>>,
     pub desk: crate::services::Desk,
+    /// Those that stand on the screen, once there are any.
+    pub floats: Option<os::float::Floats>,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
@@ -324,6 +332,7 @@ impl App {
             calm: None,
             speech: None,
             desk: Default::default(),
+            floats: None,
             reached: vec![],
             revealed: None,
             game: false,
@@ -371,6 +380,7 @@ impl App {
         }
         a.services();
         a.look_after_pet();
+        a.load_gifs();
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -541,6 +551,14 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
+        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        if !bar || !smooth_core::when::ticks(&self.st.cfg.general.time_format) {
+            self.cancel(Tick::Time);
+        } else if !self.waiting(Tick::Time) {
+            // Just after the second has changed.
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_millis());
+            self.after(Tick::Time, 1005 - u64::from(ms.min(999)));
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
         let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
@@ -564,7 +582,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         // These come all the time and say nothing.
-        if !matches!(t, Tick::Minute | Tick::Second | Tick::Stats | Tick::Agents | Tick::Pet) {
+        if !matches!(t, Tick::Minute | Tick::Second | Tick::Stats | Tick::Agents | Tick::Pet | Tick::Gif | Tick::Time) {
             log::step(format!("time for {t:?}"));
         }
         match t {
@@ -590,6 +608,13 @@ impl App {
             Tick::Calm => self.calm_over(),
             Tick::Chance => self.chance_tick(),
             Tick::Pet => self.pet_tick(),
+            Tick::Time => {
+                self.st.now = util::local_now();
+                self.dirty |= topic::TIME;
+            }
+            Tick::Gif => self.gif_tick(),
+            Tick::GifSearch => self.gif_typed(),
+            Tick::GifBack => self.gifs_back(),
             Tick::Hush => self.hush(),
             Tick::Twitch => self.twitch_tick(),
             Tick::Tube => self.tube_tick(),
@@ -981,6 +1006,10 @@ impl App {
             Msg::Said(s) => self.said(s),
             Msg::Whisper(e) => self.whisper(e),
             Msg::Marks(v) => self.marks_found(v),
+            Msg::GifsFound(turn, v) => self.gifs_found(turn, v),
+            Msg::GifPic(turn, url, film) => self.gif_pic(turn, url, film),
+            Msg::GifHere(g, aim, here) => self.gif_here(g, aim, here),
+            Msg::Float(e) => self.floated(e),
             Msg::Twitch(turn, s) => self.twitch_said(turn, s),
             Msg::Tube(v) => self.tube_heard(v),
             Msg::Channel(c) => self.channel_found(c),
@@ -1641,6 +1670,7 @@ impl App {
             What::Widget(Island::Youtube) => self.tube_seen(),
             What::Widget(Island::Docker) => self.open_docker(),
             What::Widget(Island::Bookmarks) => self.open_marks(),
+            What::Widget(Island::Gifs) => self.open_gifs(),
             What::Widget(Island::Randomizer) => self.open_random(),
             What::Widget(Island::Pet) => self.open_pet(),
             What::Widget(Island::Language) => self.look_for_voices(),
@@ -1691,9 +1721,13 @@ impl App {
                     (Field::Github, &c.feeds.github),
                     (Field::Folder, &c.journal.folder),
                     (Field::Deck, c.deck()),
+                    (Field::Format, &c.general.time_format),
                     (Field::TwitchId, &c.services.twitch_id),
                 ] {
                     self.st.drafts.insert(f, TextBox::new(t));
+                }
+                for s in smooth_core::gifs::Source::ALL {
+                    self.st.drafts.insert(Field::GifKey(s), TextBox::new(self.st.gifs.keys.of(s)));
                 }
                 for b in &c.bar.containers {
                     self.st.drafts.insert(Field::Box(b.id), TextBox::new(&b.name));
@@ -1808,6 +1842,7 @@ impl App {
             self.set(|c| c.general.welcomed = true);
         }
         self.st.chance.forget();
+        self.shut_gifs();
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
@@ -2165,9 +2200,13 @@ impl App {
         if was.services.vpn_hush != now.services.vpn_hush {
             self.hush_vpn();
         }
+        if was.general.time_format != now.general.time_format {
+            self.st.drafts.insert(Field::Format, TextBox::new(&now.general.time_format));
+        }
         if was.bar.order != now.bar.order || was.bar.containers != now.bar.containers {
             self.services();
             self.look_after_pet();
+            self.look_after_gifs();
         }
         if was.services.camera_on_top != now.services.camera_on_top {
             os::webview::on_top(now.services.camera_on_top);

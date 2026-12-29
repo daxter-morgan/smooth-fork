@@ -357,8 +357,43 @@ fn coin(p: &mut Painter, heads: bool) {
     if heads {
         p.icon(g::PERSON, a, d * 0.44, ink);
     } else {
-        p.text("1", a, Ui::style(d * 0.5, 700, ink, smooth_compose::Align::Center));
+        eagle(p, a.inset(d * 0.05, d * 0.05), ink);
     }
+}
+/// What the backs of coins show in many countries.
+fn eagle(p: &Painter, a: Rect, ink: Color) {
+    let k = a.w / 100.0;
+    let at = |x: f32, y: f32| (a.x + x * k, a.y + y * k);
+    // Only one half is described; the other is its mirror image.
+    for side in [-1.0, 1.0] {
+        let put = |v: &[(f32, f32)]| p.polygon(&v.iter().map(|q| at(50.0 + side * q.0, q.1)).collect::<Vec<_>>(), ink);
+        // The wing, with five feathers.
+        put(&[
+            (3.0, 40.0),
+            (9.0, 33.0),
+            (17.0, 27.0),
+            (27.0, 23.0),
+            (36.0, 24.0),
+            (32.0, 30.0),
+            (37.0, 33.0),
+            (31.0, 38.0),
+            (34.0, 43.0),
+            (27.0, 46.0),
+            (28.0, 52.0),
+            (21.0, 52.0),
+            (20.0, 58.0),
+            (14.0, 55.0),
+            (9.0, 59.0),
+            (3.0, 54.0),
+        ]);
+        // Half of the tail, and a leg.
+        put(&[(0.0, 60.0), (5.0, 62.0), (12.0, 76.0), (7.0, 75.0), (5.0, 80.0), (0.0, 78.0)]);
+        put(&[(5.0, 57.0), (9.0, 61.0), (15.0, 65.0), (20.0, 64.0), (18.0, 68.0), (12.0, 69.0), (6.0, 64.0)]);
+    }
+    p.shape(&[(50.0, 33.0), (57.0, 42.0), (57.0, 56.0), (50.0, 67.0), (43.0, 56.0), (43.0, 42.0)].map(|q| at(q.0, q.1)), ink);
+    // The head looks to the side.
+    p.polygon(&[(46.0, 38.0), (45.0, 26.0), (48.0, 20.0), (54.0, 19.0), (58.0, 22.0), (64.0, 26.0), (58.0, 27.0), (55.0, 30.0), (55.0, 38.0)].map(|q| at(q.0, q.1)), ink);
+    p.circle(at(54.0, 23.5).0, at(54.0, 23.5).1, 1.2 * k, rgb(0xf0c968));
 }
 
 // Cards.

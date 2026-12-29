@@ -44,6 +44,12 @@ pub enum Msg {
     CalmFailed(()),
     Voices(Vec<String>),
     Marks(Vec<smooth_core::bookmarks::Source>),
+    /// What a search has found, by its number, and whether there is more.
+    GifsFound(u64, Result<(Vec<smooth_core::gifs::Gif>, bool), String>),
+    /// A small one to look at: its address and its frames.
+    GifPic(u64, String, Vec<(Pixels, u32)>),
+    GifHere(smooth_core::gifs::Gif, crate::gifs::Aim, crate::gifs::Here),
+    Float(os::float::Event),
     Twitch(u64, crate::services::Said),
     Tube(Vec<smooth_core::services::Heard>),
     /// The channel somebody typed in, if there is one.

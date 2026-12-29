@@ -106,6 +106,8 @@ pub enum Island {
     Calm,
     /// Links saved in the browsers.
     Bookmarks,
+    /// GIFs and pictures to copy, or to stand on the screen.
+    Gifs,
     /// A wheel, dice, a coin, cards and passwords.
     Randomizer,
     /// Somebody to look after.
@@ -142,6 +144,7 @@ impl From<Island> for String {
             Island::Language => "language",
             Island::Calm => "calm",
             Island::Bookmarks => "bookmarks",
+            Island::Gifs => "gifs",
             Island::Randomizer => "randomizer",
             Island::Pet => "pet",
             Island::Cameras => "cameras",
@@ -192,6 +195,7 @@ impl Island {
         Island::Language,
         Island::Calm,
         Island::Bookmarks,
+        Island::Gifs,
         Island::Randomizer,
         Island::Pet,
         Island::Cameras,
@@ -357,6 +361,7 @@ pub struct Config {
     pub randomizer: RandomCfg,
     pub pet: PetCfg,
     pub services: ServicesCfg,
+    pub gifs: crate::gifs::GifCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -484,6 +489,10 @@ pub struct General {
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
     pub clock: Clock,
+    /// How the bar writes the time, as `when` knows it; empty leaves it to Smooth.
+    pub time_format: String,
+    /// The time stands on the pill too.
+    pub time_in_pill: bool,
     pub week_starts_monday: bool,
     pub cards: Deck,
     pub welcomed: bool,
@@ -548,6 +557,7 @@ pub struct Bar {
     /// All four of them.
     pub services_offered: bool,
     pub docker_offered: bool,
+    pub gifs_offered: bool,
     /// Each has a place in `order` too; what is in them has none.
     pub containers: Vec<Container>,
     /// An open container shuts by itself once another island is used.
@@ -640,6 +650,8 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             clock: Clock::Auto,
+            time_format: String::new(),
+            time_in_pill: false,
             week_starts_monday: true,
             cards: Deck::Tarot,
             welcomed: false,
@@ -694,6 +706,7 @@ impl Default for Bar {
             pet_offered: true,
             services_offered: true,
             docker_offered: true,
+            gifs_offered: true,
             containers: vec![],
             containers_fold: false,
         }
@@ -915,6 +928,7 @@ impl Config {
             randomizer: section(&t, "randomizer"),
             pet: section(&t, "pet"),
             services: section(&t, "services"),
+            gifs: section(&t, "gifs"),
         };
         c.repair();
         // An arrangement from before there were such islands.
@@ -935,6 +949,7 @@ impl Config {
             (Island::Youtube, "services_offered"),
             (Island::Vpn, "services_offered"),
             (Island::Docker, "docker_offered"),
+            (Island::Gifs, "gifs_offered"),
         ] {
             if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key(offered)) && !c.bar.has(island) {
                 let at = c.bar.order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
@@ -1016,6 +1031,7 @@ impl Config {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        self.general.time_format = self.general.time_format.chars().take(200).collect();
         self.language.every = self.language.every.clamp(1, 1440);
         self.calm.minutes = self.calm.minutes.clamp(0, 24 * 60);
         self.calm.volume = if self.calm.volume.is_finite() { self.calm.volume.clamp(0.0, 1.0) } else { 0.45 };
@@ -1169,25 +1185,38 @@ mod tests {
                 Island::Youtube,
                 Island::Vpn,
                 Island::Docker,
+                Island::Gifs,
                 Island::Pill,
                 Island::Apps,
                 Island::Status
             ]
         );
         c.bar.order.retain(|i| {
-            !matches!(i, Island::Startup | Island::Av | Island::Wellness | Island::Events | Island::Journal | Island::Language | Island::Calm | Island::Bookmarks | Island::Randomizer | Island::Pet)
-                && !i.service()
+            !matches!(
+                i,
+                Island::Startup
+                    | Island::Av
+                    | Island::Wellness
+                    | Island::Events
+                    | Island::Journal
+                    | Island::Language
+                    | Island::Calm
+                    | Island::Bookmarks
+                    | Island::Gifs
+                    | Island::Randomizer
+                    | Island::Pet
+            ) && !i.service()
         });
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "taken off, it stays off");
     }
     #[test]
     fn the_islands_of_the_computer_become_one() {
         use Metric::*;
-        let c = Config::parse("[bar]\norder = [\"github\", \"network\", \"cpu\", \"pill\", \"cpu\", \"apps\", \"memory\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\npet_offered = true\ndocker_offered = true\n");
+        let c = Config::parse("[bar]\norder = [\"github\", \"network\", \"cpu\", \"pill\", \"cpu\", \"apps\", \"memory\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\npet_offered = true\ndocker_offered = true\ngifs_offered = true\n");
         assert_eq!(c.bar.order, [Island::Github, Island::System, Island::Pill, Island::Apps, Island::Status]);
         assert_eq!(c.bar.metrics, [Network, Cpu, Memory]);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c, "once is enough");
-        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\npet_offered = true\ndocker_offered = true\n");
+        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"status\"]\nstartup_offered = true\nav_offered = true\nwellness_offered = true\nevents_offered = true\njournal_offered = true\nlanguage_offered = true\ncalm_offered = true\nbookmarks_offered = true\nrandomizer_offered = true\nservices_offered = true\npet_offered = true\ndocker_offered = true\ngifs_offered = true\n");
         assert!(!c.bar.order.contains(&Island::System), "whoever had none gets none");
     }
     #[test]

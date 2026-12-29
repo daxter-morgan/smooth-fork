@@ -146,6 +146,10 @@ impl App {
         let day = self.st.today();
         self.st.journal.daily = card_of(&self.st, day);
         self.st.journal.daily_on = Some(day);
+        // Its picture is asked for now, so that it is there when the panel opens.
+        if let Some(c) = &self.st.journal.daily {
+            let _ = self.st.icon(&c.key);
+        }
         self.dirty |= topic::JOURNAL;
     }
     /// Show a day. What was written on the one before is saved first, or nothing happens.

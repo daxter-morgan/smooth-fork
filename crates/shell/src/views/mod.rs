@@ -5,6 +5,7 @@ pub mod bookmarks;
 pub mod calm;
 pub mod clips;
 pub mod events;
+pub mod gifs;
 pub mod home;
 pub mod journal;
 pub mod menu;
@@ -60,6 +61,9 @@ pub mod topic {
     pub const MARKS: u64 = 1 << 30;
     pub const CHANCE: u64 = 1 << 31;
     pub const PET: u64 = 1 << 32;
+    pub const GIFS: u64 = 1 << 33;
+    /// Only the clock, every second.
+    pub const TIME: u64 = 1 << 34;
     pub const ALL: u64 = u64::MAX;
 }
 
@@ -106,8 +110,8 @@ pub fn topics(w: &What) -> u64 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | TIME | SOUND | LISTS,
+        What::Island(I::Status) => CLOCK | TIME | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::System) => STATS,
         What::System(_) => STATS | ICONS,
@@ -118,6 +122,8 @@ pub fn topics(w: &What) -> u64 {
         // It always says the same, too.
         What::Island(I::Bookmarks) => 0,
         What::Widget(I::Bookmarks) => MARKS | EDIT | VIEW,
+        What::Island(I::Gifs) => VIEW,
+        What::Widget(I::Gifs) => GIFS | EDIT | VIEW,
         What::Island(I::Randomizer) => CHANCE,
         What::Island(I::Pet) => PET,
         What::Widget(I::Pet) => PET | VIEW | CLOCK,
@@ -127,7 +133,7 @@ pub fn topics(w: &What) -> u64 {
         What::Island(I::Language) => TONGUE,
         What::Widget(I::Language) => TONGUE | VIEW,
         What::Island(I::Journal) => JOURNAL | CLOCK,
-        What::Widget(I::Journal) => JOURNAL | EDIT | VIEW,
+        What::Widget(I::Journal) => JOURNAL | EDIT | VIEW | ICONS,
         What::Island(I::Events) => AGENDA | CLOCK,
         What::Widget(I::Events) => AGENDA | CLOCK | EDIT | VIEW,
         What::Island(I::Av) => SOUND | PRIVACY | DISPLAY,
@@ -199,6 +205,7 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Widget(I::Bookmarks) => ("marks".into(), format!("{:?}{}", st.marks.path, st.draft(Field::Marks).trim())),
+        What::Widget(I::Gifs) => ("gifs".into(), st.gifs.turn.to_string()),
         // Each has a size of its own.
         What::Widget(I::Randomizer) => (format!("random{:?}", st.cfg.randomizer.tab), String::new()),
         What::Island(i) => (format!("{i:?}"), String::new()),
@@ -232,6 +239,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(smooth_core::config::Island::Calm) => calm::size(st, ctx),
         What::Widget(smooth_core::config::Island::Language) => tongue::size(st, sh, ctx),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::size(ctx),
+        What::Widget(smooth_core::config::Island::Gifs) => gifs::size(ctx),
         What::Widget(smooth_core::config::Island::Randomizer) => random::size(st, ctx),
         What::Widget(smooth_core::config::Island::Pet) => pet::size(ctx),
         What::Widget(i) if i.service() => services::size(st, ctx, *i),
@@ -283,6 +291,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Widget(smooth_core::config::Island::Calm) => calm::draw(ui),
         What::Widget(smooth_core::config::Island::Language) => tongue::draw(ui),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::draw(ui),
+        What::Widget(smooth_core::config::Island::Gifs) => gifs::draw(ui),
         What::Widget(smooth_core::config::Island::Randomizer) => random::draw(ui),
         What::Widget(smooth_core::config::Island::Pet) => pet::draw(ui),
         What::Widget(i) if i.service() => services::draw(ui, *i),
@@ -315,6 +324,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Widget(smooth_core::config::Island::Calm) => calm::body(ui),
         What::Widget(smooth_core::config::Island::Language) => tongue::body(ui),
         What::Widget(smooth_core::config::Island::Bookmarks) => bookmarks::body(ui),
+        What::Widget(smooth_core::config::Island::Gifs) => gifs::body(ui),
         What::Widget(smooth_core::config::Island::Randomizer) => random::body(ui),
         What::Widget(i) if i.service() => services::body(ui, *i),
         What::Settings(p) => settings::body(ui, *p),
@@ -327,6 +337,14 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Pictures arrive later than the panel. Whoever shows one has to be painted again then.
+    #[test]
+    fn cards_are_painted_as_soon_as_they_are_there() {
+        use smooth_core::config::Island as I;
+        for i in [I::Journal, I::Randomizer] {
+            assert!(topics(&What::Widget(i)) & topic::ICONS != 0, "{i:?}");
+        }
+    }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };

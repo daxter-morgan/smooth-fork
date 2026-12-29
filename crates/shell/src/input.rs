@@ -664,6 +664,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Widget(Island::Bookmarks) => Some(Field::Marks),
+            What::Widget(Island::Gifs) => Some(Field::Gif),
             What::Widget(Island::Randomizer) if self.st.cfg.randomizer.tab == smooth_core::chance::Way::Wheel => Some(Field::Choice),
             What::Widget(Island::Journal) if !self.st.journal.shut => Some(Field::Journal),
             _ => None,
@@ -798,6 +799,7 @@ impl App {
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             Field::Marks => self.dirty |= topic::MARKS,
+            Field::Gif => self.later(Tick::GifSearch, 900),
             Field::Journal | Field::Voice(_) => self.journal_edited(f),
             _ => {}
         }
@@ -817,7 +819,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Marks | Field::Choice) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Marks | Field::Gif | Field::Choice) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);

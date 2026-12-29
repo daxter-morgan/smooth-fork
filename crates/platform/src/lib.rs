@@ -13,6 +13,7 @@ pub mod display;
 pub mod docker;
 pub mod errand;
 pub mod files;
+pub mod float;
 pub mod image;
 pub mod keys;
 pub mod log;

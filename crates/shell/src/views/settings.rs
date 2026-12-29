@@ -257,7 +257,20 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
+            l.toggle(tr("Time on the main island"), tr("Next to the greeting, the music or the timer in the middle"), cfg.general.time_in_pill, |c| c.general.time_in_pill ^= true);
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.section(tr("How the bar shows time and date"));
+            formats(l);
+            let typed = st.draft(Field::Format).trim();
+            let shown = if typed.is_empty() { tr("Such as dddd, MMMM d, yyyy h:mm tt").to_string() } else { format!("{} {}", tr("Shows"), st.written(typed)) };
+            l.field(tr("Your own format"), &shown, Field::Format, "ddd d MMM HH:mm");
+            l.button(
+                tr("Microsoft format strings"),
+                tr("The same letters as in .NET and PowerShell"),
+                tr("See them all"),
+                Act::Url("https://learn.microsoft.com/dotnet/standard/base-types/custom-date-and-time-format-strings".into()),
+            );
+            l.note(tr("A click on the time copies it just as it is shown."));
             l.section(tr("Cards"));
             l.pick(
                 tr("Deck"),
@@ -612,6 +625,14 @@ fn rows(l: &mut List, p: Page) {
             for i in Island::SERVICES {
                 l.switch(island_name(i), "", cfg.bar.has(i), Act::Set(Rc::new(move |c| c.bar.flip(i))));
             }
+            l.section(tr("GIFs"));
+            for s in smooth_core::gifs::Source::ALL {
+                if let Some(door) = s.door() {
+                    l.button(s.name(), tr("The key is free; make an account and an app there"), tr("Get a key"), Act::Url(door.into()));
+                    l.field(&tr("Key for {}").replace("{}", s.name()), "", Field::GifKey(s), tr("Paste it here"));
+                }
+            }
+            l.note(tr("Wikimedia Commons needs no key. What you type goes to the service you search, and the keys are encrypted on this PC."));
             l.section(tr("Cameras"));
             for (i, cam) in s.cameras.iter().enumerate() {
                 l.button(&cam.name, &short_url(&cam.url), tr("Remove"), {
@@ -670,7 +691,7 @@ fn rows(l: &mut List, p: Page) {
             } else {
                 tr("Only what you switch on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser.")
             });
-            l.note(tr("Services too are asked only while they are on the bar: Twitch with your account, YouTube without one, and pages with cameras when you open them."));
+            l.note(tr("Services too are asked only while they are on the bar: Twitch with your account, YouTube without one, and pages with cameras when you open them. GIFs are looked for only when you open their island."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -699,6 +720,31 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// Ways to write the time, each shown as it would look now.
+fn formats(l: &mut List) {
+    let st = l.ui.st;
+    let cur = st.cfg.general.time_format.trim();
+    let all: Vec<&str> = [""].into_iter().chain(smooth_core::when::READY).collect();
+    for two in all.chunks(2) {
+        let mut row = l.a.cut_top(44.0).inset(0.0, 3.0);
+        if l.dry {
+            continue;
+        }
+        let (c, w) = (l.ui.c, (row.w - 6.0) / 2.0);
+        for f in two {
+            let r = row.cut_left(w);
+            row.cut_left(6.0);
+            let (on, own) = (*f == cur, f.to_string());
+            let name = if f.is_empty() { tr("Automatic").to_string() } else { st.written(f) };
+            l.ui.p.fill(r, ROW_RADIUS, if on { c.accent } else { c.card });
+            l.ui.center(&name, r.inset(10.0, 0.0), 13.0, if on { 600 } else { 400 }, if on { c.on_accent } else { c.text });
+            let s = l.ui.spot(r, &name, ROW_RADIUS, Act::Set(Rc::new(move |c| c.general.time_format = own.clone())));
+            s.role = Role::Radio(on);
+            s.tip = Some(if f.is_empty() { tr("The date is as long as the view of the island says").into() } else { f.to_string() });
+        }
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

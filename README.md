@@ -12,7 +12,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, a randomizer, a pet, cameras, Twitch, YouTube, a VPN switch, Docker, AI plan limits, GitHub
+**The bar** has one island per thing: apps, date and weather, a system monitor, audio and video, wellness, events, a journal, a language to learn, meditation, bookmarks, GIFs, a randomizer, a pet, cameras, Twitch, YouTube, a VPN switch, Docker, AI plan limits, GitHub
 activity, screen time, wallpaper, and a link to the apps that start with Windows. Open apps come first. After a line
 and an arrow come the pinned ones, hidden until you press the arrow; one that runs is always there. Drag islands and apps to reorder them. *Settings → Islands* sets how much each island
 shows, only its icon, the usual, or all details, and which parts it has in which order. Icons grow under the pointer, windows show live
@@ -20,6 +20,9 @@ previews that can be dragged to where the window should go, a program that wants
 screen, at the bottom or at the top, and on the left, in the middle or on the right. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
+
+A click on the time copies it, just as it stands there. *Settings → General* has a dozen ways to write time and date, and takes a format string of
+your own with the letters Microsoft uses in .NET and PowerShell, such as `dddd, MMMM d, yyyy h:mm tt`. The time can stand on the main island too.
 
 Containers keep the bar tidy: *Settings → Islands* makes as many as you like, each with its own name and the islands you choose. They stay open until you close them, or close by themselves when you go on to another island.
 Click one on the bar to see its islands side by side, and again to hide them. If they do not all fit, the last
@@ -37,6 +40,11 @@ the speaker button reads it aloud, and nothing else does, if Windows has a voice
 
 The bookmarks island lists what is saved in Brave, Chrome, Edge, Vivaldi, Opera, Arc, Firefox and their kin, with the same folders. Type to
 search all of them at once; a link opens in your default browser. They are only read, each time the panel opens. Only pages of the web are listed.
+
+The GIFs island looks for GIFs, stickers and pictures at KLIPY, GIPHY or Wikimedia Commons. Click one to copy it: a GIF is copied as a file, so that it keeps
+moving where you paste it, a still picture as a picture. Its other buttons copy the link or put it on the screen, above everything else, where clicks go through it. *Move*
+in the panel lets you drag it, turn the wheel to change its size, and double-click to fix it again. You can also paste the `https://` address of a picture or the path of a file. KLIPY and GIPHY need
+a free key of your own (*Settings → Services*), Wikimedia Commons does not; what you find there has an author and a licence, which are shown when you point at it.
 
 The randomizer leaves it to chance: a wheel with the options you type in, one to twelve dice with four to twenty sides, a coin, one
 to three cards, and passwords. Every option has the same chance; the numbers come from Windows' own source for
@@ -172,7 +180,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.6.exe
+Get-FileHash .\Smooth-Setup-V1.7.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:
@@ -219,6 +227,7 @@ There is no telemetry and no account. Smooth talks to the network only for what 
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
+| GIFs | what you type, to the service you search, and the pictures it finds; those on your screen are fetched again at the start |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. The list, the codes, the pictures and the addresses of your calendars are encrypted with a key that Windows keeps
@@ -244,6 +253,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 ## Known limits
 
 - Virtual desktops and Win+Tab stay with Windows.
+- GIFs on the screen are covered by games that take the whole screen for themselves (*exclusive full screen*); borderless ones are fine.
 - Night light and casting have no public interface, so those tiles open the page Windows has for them.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
   Alt+Tab behave as usual there.

@@ -2,7 +2,8 @@
 use super::widgets::{title, PAD};
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::color::Color;
+use smooth_compose::Painter;
+use smooth_core::color::{rgb, Color};
 use smooth_core::config::{Config, Island};
 use smooth_core::date::span;
 use smooth_core::docker::{Container, Engine, Life, Order};
@@ -142,18 +143,50 @@ pub fn size(st: &State, ctx: Ctx, i: Island) -> (f32, f32) {
     (W, (PAD * 2.0 + 34.0 + h).min(600.0).min(ctx.h - 90.0))
 }
 
+/// The signs of Twitch and YouTube, in their own colours. `false`: this one has none.
+pub fn logo(p: &Painter, i: Island, r: Rect) -> bool {
+    let white = rgb(0xffffff);
+    match i {
+        Island::Twitch => {
+            // Drawn on a square of 24.
+            let r = r.center(r.w.min(r.h), r.w.min(r.h));
+            let k = r.w / 24.0;
+            let put = |v: &[(f32, f32)], c| p.polygon(&v.iter().map(|q| (r.x + q.0 * k, r.y + q.1 * k)).collect::<Vec<_>>(), c);
+            let purple = rgb(0x9146ff);
+            put(&[(6.0, 0.0), (22.3, 0.0), (22.3, 12.0), (14.6, 19.7), (11.1, 19.7), (6.9, 24.0), (6.9, 19.7), (1.7, 19.7), (1.7, 4.3)], purple);
+            put(&[(6.9, 1.7), (20.6, 1.7), (20.6, 11.1), (17.1, 14.6), (13.7, 14.6), (10.7, 17.6), (10.7, 14.6), (6.9, 14.6)], white);
+            put(&[(11.6, 4.7), (13.3, 4.7), (13.3, 9.9), (11.6, 9.9)], purple);
+            put(&[(16.3, 4.7), (18.0, 4.7), (18.0, 9.9), (16.3, 9.9)], purple);
+        }
+        Island::Youtube => {
+            let w = r.w.min(r.h * 1.42);
+            let r = r.center(w, w / 1.42);
+            p.fill(r, r.h * 0.25, rgb(0xff0000));
+            let at = |x: f32, y: f32| (r.x + r.w * x, r.y + r.h * y);
+            p.polygon(&[at(0.4, 0.286), at(0.4, 0.714), at(0.66, 0.5)], white);
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Title, and the way to the settings.
-fn head(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
+fn head(ui: &mut Ui, a: &mut Rect, i: Island, s: &str, right: &str) {
     let gear = rect(a.right() - 28.0, a.y - 3.0, 30.0, 30.0);
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), settings());
     let mut t = rect(a.x, a.y, a.w - 36.0, a.h);
+    if logo(ui.p, i, rect(t.x, t.y, 24.0, 24.0).center(22.0, 20.0)) {
+        t.cut_left(32.0);
+    }
     title(ui, &mut t, s, right);
     a.cut_top(34.0);
 }
 /// Nothing to show yet, and what to do about it.
 fn begin(ui: &mut Ui, mut a: Rect, i: Island, s: &str, sub: &str, button: Option<(&str, Act)>) {
     let b = a.cut_bottom(if button.is_some() { 44.0 } else { 0.0 });
-    ui.empty(a, glyph(i), s, sub);
+    let q = a.center(a.w - 40.0, 78.0);
+    let ours = logo(ui.p, i, rect(q.x, q.y - 4.0, q.w, 30.0));
+    ui.empty(a, if ours { ' ' } else { glyph(i) }, s, sub);
     if let Some((l, act)) = button {
         ui.button(b.center(230.0, 38.0), None, l, Kind::Primary, act);
     }
@@ -165,7 +198,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         Island::Twitch => {
             let st = ui.st;
             let name = if let Door::In(n) = &st.twitch.door { n.as_str() } else { "" };
-            head(ui, &mut a, "Twitch", name);
+            head(ui, &mut a, Island::Twitch, "Twitch", name);
             match &st.twitch.door {
                 Door::In(_) if st.twitch.live.is_empty() && st.twitch.silent => begin(ui, a, i, tr("Twitch does not answer"), tr("It is asked again in a moment"), None),
                 Door::In(_) if st.twitch.live.is_empty() => begin(ui, a, i, tr("Nobody is live"), tr("Those you follow appear here"), None),
@@ -185,7 +218,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         }
         Island::Youtube => {
             let st = ui.st;
-            head(ui, &mut a, "YouTube", "");
+            head(ui, &mut a, Island::Youtube, "YouTube", "");
             let n = count(st, i);
             if st.cfg.services.youtube.is_empty() {
                 begin(ui, a, i, tr("No channels yet"), tr("No account is needed, only their names"), Some((tr("Add channels"), settings())));
@@ -204,7 +237,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
 fn docker(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let ready = matches!(st.docker.engine, Engine::Ready(_));
-    head(ui, &mut a, "Docker", &if ready { docker_words(st) } else { String::new() });
+    head(ui, &mut a, Island::Docker, "Docker", &if ready { docker_words(st) } else { String::new() });
     let mut f = a.cut_bottom(foot(st, Island::Docker));
     if !st.docker.error.is_empty() {
         ui.para(&st.docker.error, f.cut_top(38.0).inset(4.0, 2.0), 12.0, c.warn);
@@ -270,7 +303,7 @@ fn container(ui: &mut Ui, r: Rect, x: &Container) {
 }
 fn vpn(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    head(ui, &mut a, "ExpressVPN", "");
+    head(ui, &mut a, Island::Vpn, "ExpressVPN", "");
     let r = a.cut_top(68.0);
     ui.p.fill(r, 16.0, c.card);
     let mut r = r.inset(14.0, 0.0);
@@ -306,7 +339,7 @@ fn vpn(ui: &mut Ui, mut a: Rect) {
 }
 fn cameras(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    head(ui, &mut a, tr("Cameras"), "");
+    head(ui, &mut a, Island::Cameras, tr("Cameras"), "");
     let mut f = a.cut_bottom(foot(st, Island::Cameras));
     let t = f.cut_top(50.0).inset(0.0, 3.0);
     ui.p.fill(t, 14.0, c.card);

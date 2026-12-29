@@ -197,6 +197,33 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Pet)
         }
+        // `time-<view>`: on the pill too; with a format of one's own if there is one after another dash.
+        n if n.starts_with("time-") => {
+            let (view, own) = n[5..].split_once('-').unwrap_or((&n[5..], ""));
+            let view = match view {
+                "minimal" => View::Minimal,
+                "standard" => View::Standard,
+                _ => View::Expanded,
+            };
+            st.code = None;
+            (st.cfg.general.time_in_pill, st.cfg.general.time_format) = (true, own.into());
+            st.cfg.bar.set_view(Island::Status, view);
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+            return Some(vec![]);
+        }
+        "gifs-out" | "gifs-none" | "gifs-key" => {
+            if name == "gifs-out" {
+                let one = |id, title: &str| smooth_core::gifs::Floating { id, gif: smooth_core::gifs::Gif { title: title.into(), ..Default::default() }, w: 240, fade: 75, ..Default::default() };
+                st.gifs.out = vec![one(1, "Dancing cat"), one(2, "A very long title of a picture that has no end")];
+                st.gifs.moving.insert(2);
+            } else {
+                st.gifs.found.clear();
+            }
+            if name == "gifs-key" {
+                st.cfg.gifs.source = smooth_core::gifs::Source::Klipy;
+            }
+            What::Widget(Island::Gifs)
+        }
         "marks-folder" => {
             st.marks.path = vec![0];
             What::Widget(Island::Bookmarks)
@@ -320,7 +347,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 "2" => &[Island::Av, Island::Wellness],
                 "3" => &[Island::Events, Island::Journal],
                 "4" => &[Island::Language, Island::Calm, Island::Ai],
-                "5" => &[Island::Twitch, Island::Youtube, Island::Randomizer],
+                "5" => &[Island::Twitch, Island::Youtube, Island::Gifs, Island::Randomizer],
                 "6" => &[Island::Vpn, Island::Docker, Island::Cameras, Island::Pet],
                 _ => &[Island::Github, Island::ScreenTime, Island::Bookmarks, Island::Startup],
             };
@@ -800,6 +827,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         Island::Language,
         Island::Calm,
         Island::Bookmarks,
+        Island::Gifs,
         Island::Randomizer,
         Island::Pet,
         Island::Cameras,
@@ -1008,6 +1036,17 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         "other":{"children":[{"name":"Read this later","url":"https://essays.example/1"}]}}}"#;
     let source = |browser: &str, profile: &str| smooth_core::bookmarks::Source { browser: browser.into(), profile: profile.into(), marks: smooth_core::bookmarks::chromium(saved).unwrap_or_default() };
     st.marks = Marks { all: vec![source("Brave", ""), source("Chrome", "Ada"), source("Chrome", "Work"), source("Firefox", "")], path: vec![], ready: true };
+    st.gifs.more = true;
+    for (i, (title, w, h)) in
+        [("Dancing cat", 220, 160), ("Yes", 220, 220), ("Rain on a window", 220, 124), ("Applause", 160, 220), ("Slow clap", 220, 150), ("Sunrise", 220, 130), ("Hello", 200, 200)]
+            .into_iter()
+            .enumerate()
+    {
+        let small = format!("demo:{i}");
+        let bgra = (0..h * w).flat_map(|p| [(60 + i * 25) as u8, (p % w * 200 / w) as u8, (p / w * 220 / h) as u8, 255]).collect();
+        st.gifs.pics.insert(small.clone(), vec![(Bitmap::new(w as u32, h as u32, bgra), 100)]);
+        st.gifs.found.push(smooth_core::gifs::Gif { title: title.into(), credit: "Ada, CC BY 4.0".into(), small, w: w as f32, h: h as f32, ..Default::default() });
+    }
     let channel = |id: &str, name: &str| smooth_core::services::Channel { id: id.into(), name: name.into() };
     st.cfg.services.youtube = vec![channel("UC1", "Workshop by the Sea"), channel("UC2", "Slow Trains")];
     let clip = |id: &str, title: &str, channel: &str, ago: i64| smooth_core::services::Clip { id: id.into(), title: title.into(), channel: channel.into(), at: os::util::now() - ago, short: false };

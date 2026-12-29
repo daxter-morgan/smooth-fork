@@ -125,6 +125,27 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
         copy_out(&f, &d.GetFrame(0)?.cast()?, max)
     }
 }
+/// All there is to see in a file, no longer than `most` frames and small enough for `max`, each with its time in milliseconds.
+pub fn film(bytes: Vec<u8>, max: u32, most: usize) -> Result<Vec<(Pixels, u32)>> {
+    if !smooth_core::gif::is_gif(&bytes) {
+        return Ok(vec![(decode(&bytes, max)?, 0)]);
+    }
+    let mut r = smooth_core::gif::Reel::open(bytes).ok_or(Error::from(E_FAIL))?;
+    let k = (max as f32 / r.w.max(r.h) as f32).min(1.0);
+    let (w, h) = ((r.w as f32 * k) as u32, (r.h as f32 * k) as u32);
+    // Of a long one only every second or third is kept, for as long as those it stands for.
+    let step = r.count().div_ceil(most.max(1));
+    let mut out: Vec<(Pixels, u32)> = vec![];
+    for _ in 0..r.count() {
+        let (i, ms) = r.advance();
+        if i % step == 0 {
+            out.push((Pixels { w: r.w as u32, h: r.h as u32, bgra: r.canvas().to_vec() }.shrink(w, h), ms));
+        } else if let Some(last) = out.last_mut() {
+            last.1 += ms;
+        }
+    }
+    Ok(out)
+}
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     unsafe {
         let s = wic()?.CreateStream()?;

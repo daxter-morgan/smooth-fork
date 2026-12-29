@@ -9,7 +9,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, Island, Metric, Psyche, StatusPart, View};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
-use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::i18n::{plural, tr};
 use smooth_core::wellness::Kind as Check;
 use smooth_core::{rect, Rect};
 
@@ -142,7 +142,7 @@ fn button(ui: &mut Ui, i: Island, a: Rect) {
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && ai_detail(i_much) == Detail::Rings).then(|| s.detail.clone());
         if i_much.mini && i != Island::Ai && !views(i).is_empty()
-            || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks | Island::Randomizer | Island::Pet)
+            || ctx.tight && matches!(i, Island::Wellness | Island::Events | Island::Journal | Island::Startup | Island::Bookmarks | Island::Gifs | Island::Randomizer | Island::Pet)
         {
             s.tip = Some([s.label.as_str(), &s.detail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "));
         }
@@ -236,6 +236,8 @@ fn sign(f: &mut Flow, i: Island) {
         Island::Language => g::LANGUAGE,
         Island::Calm => g::MOON,
         Island::Bookmarks => g::STAR,
+        Island::Gifs => return f.add(26.0, |ui, r| super::gifs::badge(ui, r.center(24.0, 14.0), c.dim)),
+        Island::Twitch | Island::Youtube => return f.add(20.0, |ui, r| _ = services::logo(ui.p, i, r.center(17.0, 15.0))),
         Island::Ai => g::BOLT,
         Island::Github => g::CODE,
         Island::ScreenTime => g::SCREEN,
@@ -340,6 +342,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Events => w("Events"),
         Island::Journal => w("Journal"),
         Island::Bookmarks => w("Bookmarks"),
+        Island::Gifs => w("GIFs"),
         Island::Randomizer => w("Randomizer"),
         Island::Pet => Some((st.pet.home.here().map_or(tr("Pet"), |k| k.name()).to_string(), Act::Toggle(What::Widget(i)))),
         Island::Startup => Some((tr("Startup apps").to_string(), Act::Url("ms-settings:startupapps".into()))),
@@ -580,7 +583,19 @@ fn service(f: &mut Flow, st: &State, much: Much, i: Island) {
         _ => c.dim,
     };
     chunk(f, name, words.clone(), Act::Toggle(What::Widget(i)), &mut |f| {
-        f.icon(services::glyph(i), 15.0, col);
+        if matches!(i, Island::Twitch | Island::Youtube) {
+            f.add(22.0, |ui, r| {
+                services::logo(ui.p, i, r.center(20.0, 17.0));
+                // The logo keeps its colours; without a number next to it, a dot tells that something is on.
+                if much.mini && on + new > 0 {
+                    let (x, y) = (r.right() - 1.0, r.cy() - 8.0);
+                    ui.p.circle(x, y, 5.0, c.solid);
+                    ui.p.circle(x, y, 3.6, col);
+                }
+            });
+        } else {
+            f.icon(services::glyph(i), 15.0, col);
+        }
         if much.mini {
             return;
         }
@@ -627,9 +642,30 @@ fn ai_detail(much: Much) -> Detail {
         _ => Detail::Numbers,
     }
 }
+/// The time, which is copied by a click just as it stands there.
+fn time(f: &mut Flow, st: &State, v: View) {
+    let c = f.c;
+    let now = st.time(v);
+    chunk(f, tr("Copy the time"), now.clone(), Act::CopyTime(v), &mut |f| {
+        if !st.cfg.general.time_format.trim().is_empty() {
+            // As wide as if every digit were the widest, so that nothing moves with the seconds.
+            let like: String = now.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+            return f.sized(&now, &like, 13.5, 600, c.text);
+        }
+        let date = st.date(v);
+        if !date.is_empty() {
+            f.text(&date, 13.0, 400, c.dim);
+            f.gap(7.0);
+        }
+        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+    });
+    if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+        s.tip = Some(tr("Copy the time").into());
+    }
+}
 /// One part of the island with the clock.
 fn status(f: &mut Flow, st: &State, much: Much, p: StatusPart) {
-    let (c, day) = (f.c, Date::of(st.now));
+    let c = f.c;
     match p {
         StatusPart::Weather => {
             let Some(w) = &st.weather else { return };
@@ -676,16 +712,17 @@ fn status(f: &mut Flow, st: &State, much: Much, p: StatusPart) {
             });
         }
         StatusPart::Clock => {
-            let long = smooth_core::i18n::long_date(day);
-            let now = format!("{long}, {}", st.clock(minutes(st.now)));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
-                if !much.mini {
-                    let date = if much.full { long.clone() } else { format!("{} {}", weekday_short(day.weekday()), day.d) };
-                    f.text(&date, 13.0, 400, c.dim);
-                    f.gap(7.0);
-                }
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
-            });
+            time(
+                f,
+                st,
+                if much.mini {
+                    View::Minimal
+                } else if much.full {
+                    View::Expanded
+                } else {
+                    View::Standard
+                },
+            );
         }
     }
 }
@@ -695,7 +732,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let day = Date::of(st.now);
     let much = Much::of(st, ctx, i);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => {
+            pill(f, st);
+            // What stays only for a moment has the pill to itself.
+            if st.cfg.general.time_in_pill && !matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume) {
+                f.gap(-7.0);
+                line(f);
+                time(f, st, View::Minimal);
+                f.gap(6.0);
+            }
+            return;
+        }
         Island::Apps => return apps(f, st, ctx),
         Island::Container(id) => return container(f, st, ctx, id),
         Island::Status => {
@@ -1084,6 +1131,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if !much.tight {
                 f.gap(7.0);
                 f.text(tr("Bookmarks"), 13.0, 600, c.text);
+            }
+        }
+        Island::Gifs => {
+            f.add(28.0, |ui, r| super::gifs::badge(ui, r.center(27.0, 16.0), c.dim));
+            if !much.tight {
+                f.gap(7.0);
+                f.text(tr("Find GIFs"), 13.0, 600, c.text);
+            }
+            if much.full {
+                f.gap(8.0);
+                let words = match st.gifs.out.len() {
+                    0 => format!("{} {}", tr("on"), st.cfg.gifs.source.name()),
+                    n => format!("{n} {}", tr("on the screen")),
+                };
+                f.text(&words, 12.5, 400, c.dim);
             }
         }
         Island::Randomizer => {
