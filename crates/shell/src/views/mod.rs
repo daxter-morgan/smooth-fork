@@ -25,6 +25,7 @@ pub mod widgets;
 use crate::state::*;
 use crate::ui::{Ctx, Ui};
 use smooth_compose::painter::Shared;
+use smooth_core::color::Color;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
 pub mod topic {
@@ -200,6 +201,7 @@ pub fn key(st: &State, w: &What) -> Key {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
+                Pill::Word => st.toast.as_ref().map_or(String::new(), |t| format!("w{}{}", t.note.title, t.note.body)),
                 p => format!("{p:?}"),
             },
             String::new(),
@@ -259,6 +261,14 @@ pub fn flows(a: &What, b: &What) -> bool {
 /// A tip that names a colour shows it too.
 fn swatch(t: &str) -> Option<smooth_core::color::Color> {
     t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
+}
+
+/// The colours of the glass. The bar may be all but clear; what there is to read in panels has to stand out.
+pub fn tint(st: &State, w: &What) -> (Color, Color) {
+    match w {
+        What::Island(_) => st.pal.tint,
+        _ => st.pal.panel,
+    }
 }
 
 /// Corner radius of the glass.

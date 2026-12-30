@@ -251,10 +251,10 @@ impl Overlay {
         (x as f32 / self.scale, y as f32 / self.scale)
     }
 
-    /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+    /// Glass made of a blurred picture of the wallpaper; `None` for live blur. `plain`: neither of them.
+    pub fn restyle(&mut self, st: &State, motion: Motion, plain: Option<Backdrop>, wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {
-            _ if solid => Backdrop::Solid,
+            _ if plain.is_some() => plain.unwrap_or(Backdrop::Solid),
             Some(b) => {
                 let l = self.gfx.layer()?;
                 l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
@@ -304,6 +304,10 @@ impl Overlay {
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
+                // There is nobody to make room for.
+                if let Some(w) = views::bar::word_width(st, &sh).filter(|_| grown.is_none()) {
+                    p.1.w = p.1.w.max(w);
+                }
                 p.1.x = (layout::MARGIN + (self.ctx.w - layout::MARGIN * 2.0 - p.1.w) * st.cfg.bar.align.share()).round();
             }
         }

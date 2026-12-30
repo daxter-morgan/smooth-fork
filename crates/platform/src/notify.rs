@@ -93,6 +93,11 @@ const SWITCHES: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications
 /// Says that it was us who switched one off.
 const OURS: &str = "SwitchedOffBySmooth";
 
+/// Everyone who has ever sent something.
+pub fn senders() -> Vec<String> {
+    reg_keys(HKEY_CURRENT_USER, SWITCHES)
+}
+
 /// Let Windows show nothing from these senders, or give back what we took. `known` are switched off even if they
 /// have never said anything. Windows may only look at it again when the user signs in the next time.
 pub fn silence(on: bool, known: &[&str], theirs: impl Fn(&str) -> bool) {

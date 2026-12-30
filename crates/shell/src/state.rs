@@ -11,6 +11,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::journal::Entry;
+use smooth_core::notice::{Notice, Rule};
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -604,6 +605,8 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    /// How loud messages are.
+    Chime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -691,6 +694,8 @@ pub enum Act {
     Format(os::audio::Format),
     /// Show the pinned apps, or only those that are open.
     FoldPins,
+    /// Show and play what a message is like.
+    TryAlert,
     Box(BoxDo),
     /// Turn the cameras on or off.
     Camera(bool),
@@ -801,6 +806,7 @@ impl Act {
             Act::BlockInputs(..) => "BlockInputs",
             Act::Format(..) => "Format",
             Act::FoldPins => "FoldPins",
+            Act::TryAlert => "TryAlert",
             Act::Box(..) => "Box",
             Act::Camera(..) => "Camera",
             Act::Layout(..) => "Layout",
@@ -883,6 +889,12 @@ pub struct Toast {
     /// Where a click leads.
     pub to: To,
 }
+impl Toast {
+    /// A word of Smooth itself, such as "Copied". It needs no card.
+    pub fn is_word(&self) -> bool {
+        self.note.aumid.is_empty() && self.note.app == smooth_core::APP
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
     /// Whoever sent it.
@@ -945,7 +957,10 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    /// A message of another program.
     Toast,
+    /// A few words of our own, in the place of what was there.
+    Word,
     Shot,
     Code,
     Timer,
@@ -1004,6 +1019,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// Programs that have sent something at some time.
+    pub senders: Vec<String>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -1080,7 +1097,7 @@ impl State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
-            pal: Palette::new(true, accent, cfg.look.tint),
+            pal: Palette::new(true, accent, cfg.look.tint, cfg.look.least()),
             cfg,
             trial: false,
             look,
@@ -1120,6 +1137,7 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            senders: vec![],
             code: None,
             shot: None,
             volume_until: None,
@@ -1275,13 +1293,29 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
-    /// Nobody asked for this message, so it is shown only if the user is not to be left alone.
-    pub fn unasked(&mut self, t: Toast) -> bool {
-        let may = !self.cfg.alerts.do_not_disturb;
-        if may {
+    /// Whether the user wants quiet: by the switch, by the clock, or while concentrating.
+    pub fn quiet(&self) -> bool {
+        self.cfg.alerts.quiet((self.now.rem_euclid(86_400) / 60) as u16) || self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+    }
+    /// Put a message on the pill if its rule allows it. Says what of it may be seen and heard.
+    pub fn tell(&mut self, n: Notice, t: Toast) -> Rule {
+        let mut r = self.cfg.alerts.rule(n).now(self.quiet());
+        if n == Notice::Programs {
+            r.pop &= !self.cfg.alerts.muted.contains(&t.note.aumid);
+            r.sound &= !self.cfg.alerts.silent.contains(&t.note.aumid);
+        }
+        if r.pop {
             self.toast = Some(t);
         }
-        may
+        r
+    }
+    /// A message without its words, if the user does not want others to read them.
+    pub fn discreet(&self, mut n: os::notify::Note) -> os::notify::Note {
+        if !self.cfg.alerts.words {
+            n.title = if n.app.is_empty() { self.app_name(&n.aumid) } else { n.app.clone() };
+            (n.body, n.face) = (smooth_core::i18n::tr("New notification").into(), None);
+        }
+        n
     }
     /// Take away what is still there when the user wants quiet.
     pub fn be_quiet(&mut self) {
@@ -1305,8 +1339,19 @@ impl State {
             // Of these two whichever came last.
             Pill::Shot
         } else if toast.is_some() {
-            Pill::Toast
-        } else if self.code.as_ref().is_some_and(|c| c.until > now) {
+            if self.toast.as_ref().is_some_and(Toast::is_word) {
+                Pill::Word
+            } else {
+                Pill::Toast
+            }
+        } else {
+            self.calm_pill()
+        }
+    }
+    /// What the pill shows once the volume, a message or a screenshot has gone.
+    pub fn calm_pill(&self) -> Pill {
+        let now = Instant::now();
+        if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
@@ -1338,7 +1383,8 @@ impl State {
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
-        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+        self.cfg.alerts.glow && t.windows.iter().any(|w| self.attention.contains(w))
+            || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {
@@ -1387,12 +1433,26 @@ mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
         let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: "Mail".into(), title: "Hi".into(), body: String::new(), at: 0, face: None };
         let toast = || Toast { note: note.clone(), until: Instant::now() + Duration::from_secs(60), to: To::Sender };
-        assert!(st.unasked(toast()) && matches!(st.pill(), Pill::Toast));
+        assert!(st.tell(Notice::Programs, toast()).pop && matches!(st.pill(), Pill::Toast));
         // It goes at once, and nothing new comes.
         st.cfg.alerts.do_not_disturb = true;
         st.be_quiet();
         assert!(!matches!(st.pill(), Pill::Toast));
-        assert!(!st.unasked(toast()) && !matches!(st.pill(), Pill::Toast));
+        assert!(!st.tell(Notice::Programs, toast()).pop && !matches!(st.pill(), Pill::Toast));
+        // Unless the user made an exception.
+        st.cfg.alerts.change(Notice::Events, |r| (r.always, r.sound) = (true, true));
+        let r = st.tell(Notice::Events, toast());
+        assert!(r.pop && r.sound && matches!(st.pill(), Pill::Toast));
+        // One sender can be kept away while the others show.
+        st.cfg.alerts.do_not_disturb = false;
+        st.be_quiet();
+        st.cfg.alerts.muted.push("Mail".into());
+        assert!(!st.tell(Notice::Programs, toast()).pop && st.tell(Notice::Codes, toast()).pop);
+        // By the clock.
+        (st.cfg.alerts.hours, st.now) = (true, 23 * 3600);
+        assert!(st.quiet());
+        st.now = 12 * 3600;
+        assert!(!st.quiet());
     }
     #[test]
     fn the_vpn_is_not_heard_while_its_island_is_there() {

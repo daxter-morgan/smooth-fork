@@ -260,7 +260,7 @@ impl App {
             Serve::Vpn => self.flip_vpn(),
             Serve::VpnWindow => {
                 if !vpn::open() {
-                    self.say(tr("ExpressVPN is not on this computer"), "");
+                    self.sorry(tr("ExpressVPN is not on this computer"), "");
                 }
             }
             Serve::Camera(i) => self.camera(i),
@@ -409,14 +409,14 @@ impl App {
             let small = std::fs::metadata(file).is_ok_and(|m| m.len() < 4 << 20);
             let all = std::fs::read(file).ok().filter(|_| small).map(|b| subscriptions(&String::from_utf8_lossy(&b))).unwrap_or_default();
             if all.is_empty() {
-                self.say(tr("There are no channels in this file"), "");
+                self.sorry(tr("There are no channels in this file"), "");
                 return false;
             }
             self.new_channels(all);
             return true;
         }
         let Some(url) = channel_page(text) else {
-            self.say(tr("This does not look like a channel"), tr("Try @name or the address of its page"));
+            self.sorry(tr("This does not look like a channel"), tr("Try @name or the address of its page"));
             return false;
         };
         let post = self.link.post(Msg::Channel);
@@ -436,7 +436,7 @@ impl App {
     pub fn channel_found(&mut self, c: Option<Channel>) {
         match c {
             Some(c) => self.new_channels(vec![c]),
-            None => self.say(tr("This channel was not found"), tr("Try @name or the address of its page")),
+            None => self.sorry(tr("This channel was not found"), tr("Try @name or the address of its page")),
         }
     }
     fn new_channels(&mut self, v: Vec<Channel>) {
@@ -489,7 +489,7 @@ impl App {
     }
     fn docker_window(&mut self) {
         if !docker::open() {
-            return self.say(tr("Docker Desktop is not on this computer"), "");
+            return self.sorry(tr("Docker Desktop is not on this computer"), "");
         }
         if self.st.docker.engine == Engine::Asleep {
             self.st.docker.waking = Some(Instant::now());
@@ -562,7 +562,7 @@ impl App {
             }
             webview::Event::Failed => {
                 self.st.camera_on = None;
-                self.say(tr("The page could not be opened"), tr("It needs WebView2, a part of Windows"));
+                self.sorry(tr("The page could not be opened"), tr("It needs WebView2, a part of Windows"));
             }
         }
         self.dirty |= topic::SERVICES;
@@ -581,7 +581,7 @@ impl App {
                     true
                 }
                 None => {
-                    self.say(tr("This page cannot be shown"), tr("It has to start with https://, or be in your own network"));
+                    self.sorry(tr("This page cannot be shown"), tr("It has to start with https://, or be in your own network"));
                     false
                 }
             },
@@ -597,7 +597,7 @@ impl App {
     /// What is new, as soon as somebody can hear it.
     pub fn tell(&mut self) {
         self.desk.untold.retain(|n| n.3.elapsed() < STALE);
-        if self.desk.untold.is_empty() || self.not_now() || util::idle_seconds() >= 180 {
+        if self.desk.untold.is_empty() || self.not_now(smooth_core::notice::Notice::Live) || util::idle_seconds() >= 180 {
             return;
         }
         let from = self.desk.untold[0].0;

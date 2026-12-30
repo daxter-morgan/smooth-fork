@@ -266,7 +266,7 @@ impl App {
             self.dirty |= topic::PET;
         }
         let away = util::idle_seconds() >= 180 && !self.run.hands_off;
-        if !self.st.cfg.pet.talk || self.shown.panel.is_some() || self.not_now() || away || open_house() {
+        if !self.st.cfg.pet.talk || self.shown.panel.is_some() || self.busy() || self.quiet() || away || open_house() {
             return;
         }
         let p = &self.st.pet;

@@ -198,6 +198,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Widget(Island::Pet)
         }
         // `time-<view>`: on the pill too; with a format of one's own if there is one after another dash.
+        // The whole bar with a colour of its own and a program that calls; the number is the tint.
+        n if n.starts_with("bar-tint-") => {
+            st.accent = smooth_core::color::rgb(0xfb7185);
+            st.pal = Palette::new(st.pal.dark, st.accent, n[9..].parse::<f32>().unwrap_or(50.0) / 100.0, 0.86);
+            st.attention.extend(st.tasks.iter().filter_map(|t| t.windows.first().copied()).next_back());
+            st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+            return Some(vec![]);
+        }
+        // The whole bar while Smooth says something.
+        "bar-word" | "bar-words" => {
+            let (title, body) = match name {
+                "bar-word" => (tr("Copied"), "4:29 PM"),
+                _ => (tr("This window stays where it is"), tr("It runs as administrator, so Windows does not let others move it.")),
+            };
+            let note = os::notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: 0, face: None };
+            st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+            st.code = None;
+            return Some(vec![]);
+        }
         n if n.starts_with("time-") => {
             let (view, own) = n[5..].split_once('-').unwrap_or((&n[5..], ""));
             let view = match view {
@@ -716,12 +735,13 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, w: &What) {
+    let tint = views::tint(st, w);
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+    p.fill_gradient(r, radius, &[(0.0, tint.0), (1.0, tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim);
 }
 
@@ -798,13 +818,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    glass(p, st, r, views::radius(&what, r.h), &what);
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, st, r, views::radius(x, r.h), x);
                 view(p, st, ctx, x, r);
             }
         }
@@ -843,6 +863,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     ];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
+    cfg.alerts.hours = true;
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false });
     let day = Date::new(2026, 5, 14);
@@ -869,7 +890,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
-    st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+    st.pal = Palette::new(dark, st.accent, st.cfg.look.tint, st.cfg.look.least());
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),

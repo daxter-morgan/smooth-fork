@@ -35,6 +35,8 @@ pub enum Backdrop {
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
+    /// Nothing at all: the tint alone decides how much is to be seen.
+    Clear,
 }
 
 pub struct GlassStyle {
@@ -48,7 +50,7 @@ impl GlassStyle {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
+        let px = shadow_pixels(n, reach, corner, strength, matches!(backdrop, Backdrop::Clear).then_some(1.5 * scale));
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
         layer.stretch()?;
@@ -59,7 +61,7 @@ impl GlassStyle {
     }
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, hollow: Option<f32>) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -71,7 +73,9 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             // A wide soft fall-off plus a tight contact shadow.
             let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
             let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
-            let a = ((soft + tight) * strength).clamp(0.0, 1.0);
+            // Through clear glass one would see the shadow under it, so there is none.
+            let open = hollow.map_or(1.0, |h| (d + h + 0.5).clamp(0.0, 1.0));
+            let a = ((soft + tight) * strength * open).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
     }
@@ -92,6 +96,8 @@ pub struct Glass {
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
+    /// The colours of the tint, which can change slowly.
+    stops: RefCell<Vec<CompositionColorGradientStop>>,
     shadow: SpriteVisual,
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
@@ -170,6 +176,7 @@ impl Glass {
             props,
             backdrop,
             tint,
+            stops: RefCell::default(),
             shadow,
             rim,
             content,
@@ -201,7 +208,19 @@ impl Glass {
         Ok(x)
     }
 
-    pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+    /// Take on another tint, top and bottom.
+    pub fn dress(&self, to: (Color, Color), time: Duration) -> Result<()> {
+        for (stop, col) in self.stops.borrow().iter().zip([to.0, to.1]) {
+            let a = self.gfx.compositor.CreateColorKeyFrameAnimation()?;
+            a.InsertKeyFrame(1.0, ui_color(col))?;
+            a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+            stop.StartAnimation(h!("Color"), &a)?;
+        }
+        Ok(())
+    }
+
+    /// `colours`: one of the tints of the palette.
+    pub fn style(&self, s: &GlassStyle, p: &Palette, colours: (Color, Color)) -> Result<()> {
         let c = &self.gfx.compositor;
         match &s.backdrop {
             Backdrop::Live => {
@@ -214,9 +233,10 @@ impl Glass {
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            Backdrop::Clear => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color::BLACK.alpha(0.0)))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
+            let live = matches!(s.backdrop, Backdrop::Live | Backdrop::Clear);
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
@@ -239,8 +259,12 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        let stops = [(0.0, colours.0), (1.0, colours.1)].map(|(at, col)| c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col)));
+        let stops = stops.into_iter().collect::<Result<Vec<_>>>()?;
+        for s in &stops {
+            tint.ColorStops()?.Append(s)?;
+        }
+        self.stops.replace(stops);
         self.tint.SetBrush(&tint)?;
 
         let rim = c.CreateLinearGradientBrush()?;
@@ -252,7 +276,9 @@ impl Glass {
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+        // It falls a little downwards, unless it has a hole that has to fit.
+        let down = if matches!(s.backdrop, Backdrop::Clear) { 0.0 } else { (r * 0.18).round() };
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {down}, 0)")))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 

@@ -44,7 +44,9 @@ set**: x, y, width, height, corner radius. The springs run on those numbers. The
 changes, because none of them has a size of its own.
 
 Three backdrops: *live* (blurred windows behind, from the host backdrop brush), *wallpaper* (a blurred picture painted once, the
-cheapest that still looks like glass) and *solid* (also used when Windows is told to show no transparency).
+cheapest that still looks like glass) and *clear* (nothing; the tint alone decides, from 2 % to opaque, and the shadow is hollow so that
+it does not show through). When Windows is told to show no transparency, the first two become *solid*. The bar uses the whole range of the
+tint; panels and menus stop at `Look::least`, or nobody could read them.
 
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
 blur between backdrop and tint that takes care of those (`Glass::over`).

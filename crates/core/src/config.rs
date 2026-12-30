@@ -2,6 +2,7 @@
 use crate::chance::RandomCfg;
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::notice::{within, Chime, Notice, Rule};
 use crate::pet::PetCfg;
 use crate::services::{Camera, Channel};
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,7 @@ choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(Glass { Live, Wallpaper, Clear, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
@@ -505,7 +506,7 @@ pub struct General {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
-    /// 0.3 (clear) – 0.95 (nearly solid).
+    /// 0.02 (nearly clear) – 1 (opaque).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
@@ -597,13 +598,50 @@ pub struct SearchCfg {
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
+    /// The same by the clock, in minutes since midnight.
+    pub hours: bool,
+    pub from: u16,
+    pub to: u16,
+    /// Older settings. It is a rule now.
     pub in_pill: bool,
+    /// What the user wants differently, by what it is about.
+    pub rules: BTreeMap<Notice, Rule>,
+    pub sounds: bool,
+    pub chime: Chime,
+    pub volume: f32,
+    /// Messages of other programs show what they say, not only who sent them.
+    pub words: bool,
+    /// The pill comes out for messages while the bar is hidden, and even over a full screen.
+    pub come_out: bool,
+    pub over_video: bool,
+    /// Programs that call light up on the bar.
+    pub glow: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Senders that do not show, and those that make no sound.
     pub muted: Vec<String>,
+    pub silent: Vec<String>,
+}
+impl Alerts {
+    pub fn rule(&self, n: Notice) -> Rule {
+        self.rules.get(&n).copied().unwrap_or(n.usual())
+    }
+    pub fn change(&mut self, n: Notice, f: impl FnOnce(&mut Rule)) {
+        let mut r = self.rule(n);
+        f(&mut r);
+        if r == n.usual() {
+            self.rules.remove(&n);
+        } else {
+            self.rules.insert(n, r);
+        }
+    }
+    /// Whether the user wants quiet at this minute of the day.
+    pub fn quiet(&self, minute: u16) -> bool {
+        self.do_not_disturb || self.hours && within(minute, self.from, self.to)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -656,6 +694,16 @@ impl Default for General {
             cards: Deck::Tarot,
             welcomed: false,
             updates: true,
+        }
+    }
+}
+impl Look {
+    /// How opaque panels are at least. With no blur behind them they need more.
+    pub fn least(&self) -> f32 {
+        if self.glass == Glass::Clear {
+            0.86
+        } else {
+            0.62
         }
     }
 }
@@ -729,7 +777,27 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            hours: false,
+            from: 22 * 60,
+            to: 7 * 60,
+            in_pill: true,
+            rules: BTreeMap::new(),
+            sounds: true,
+            chime: Chime::Soft,
+            volume: 0.6,
+            words: true,
+            come_out: true,
+            over_video: true,
+            glow: true,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+            silent: vec![],
+        }
     }
 }
 impl Default for Games {
@@ -1026,11 +1094,21 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.02, 1.0) } else { 0.62 };
+        // It used to be a glass of its own. Now it is the end of the slider.
+        if self.look.glass == Glass::Solid {
+            (self.look.glass, self.look.tint) = (Glass::Clear, 1.0);
+        }
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        self.alerts.volume = if self.alerts.volume.is_finite() { self.alerts.volume.clamp(0.0, 1.0) } else { 0.6 };
+        (self.alerts.from, self.alerts.to) = (self.alerts.from % 1440, self.alerts.to % 1440);
+        if !self.alerts.in_pill {
+            self.alerts.in_pill = true;
+            self.alerts.change(Notice::Programs, |r| r.pop = false);
+        }
         self.general.time_format = self.general.time_format.chars().take(200).collect();
         self.language.every = self.language.every.clamp(1, 1440);
         self.calm.minutes = self.calm.minutes.clamp(0, 24 * 60);
@@ -1070,9 +1148,20 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
+    fn rules_for_messages_last() {
+        let mut c = Config::parse("[alerts]\nin_pill = false\nfrom = 9999\n");
+        assert!(!c.alerts.rule(Notice::Programs).pop && c.alerts.rule(Notice::Events).pop && c.alerts.from < 1440);
+        c.alerts.change(Notice::Wellness, |r| r.sound = true);
+        let again = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(again, c);
+        assert!(again.alerts.rule(Notice::Wellness).sound && !again.alerts.rule(Notice::Programs).pop);
+        c.alerts.change(Notice::Wellness, |r| r.sound = false);
+        assert_eq!(c.alerts.rules.len(), 1, "only what differs is kept");
+    }
+    #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", Size::Normal));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Clear, 1.0, "Ola", Size::Normal));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
@@ -1302,6 +1391,6 @@ mod tests {
     #[test]
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (1.0, "", 2));
     }
 }

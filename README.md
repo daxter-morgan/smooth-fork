@@ -103,11 +103,14 @@ light up from the point of the click, islands rise to meet the pointer. There is
 three speeds.
 
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+notification, a few words such as “Copied”, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
 
 - player with seeking, timer and focus mode;
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+
+**Notifications** follow your rules. *Settings → Notifications* decides for each kind, and for each program, whether it shows on
+the bar, whether it makes a sound, and whether it may do so during quiet hours.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
@@ -180,7 +183,7 @@ packed, and its own with the one GitHub keeps for the release. If either is diff
 To check the file yourself before you open it, compare this with `SHA256SUMS.txt` of the release:
 
 ```
-Get-FileHash .\Smooth-Setup-V1.7.exe
+Get-FileHash .\Smooth-Setup-V1.8.exe
 ```
 
 `smooth.exe` alone is there too, for trying it without installing:

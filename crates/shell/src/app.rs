@@ -9,12 +9,13 @@ use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
-use smooth_compose::{Bitmap, Gfx};
+use smooth_compose::{Backdrop, Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, Metric, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::notice::Notice;
 use smooth_core::release::{Memory, News, Version, UPDATES};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -106,6 +107,8 @@ pub enum Tick {
 
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
+/// So many letters take no longer than a glance.
+const GLANCE: usize = 40;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
 /// Whoever has to wait for longer than this notices.
@@ -993,7 +996,7 @@ impl App {
                         "" => tr("Close the programs that use it, or restart the PC.").to_string(),
                         w => tr("{} is using it. Close it and try again.").replace("{}", w),
                     };
-                    self.say(tr("The camera could not be switched"), &why);
+                    self.sorry(tr("The camera could not be switched"), &why);
                 }
             }
             Msg::Display(d) => {
@@ -1054,7 +1057,7 @@ impl App {
             Msg::Ended(exe, ok) => {
                 if !ok {
                     log::warn("a program could not be ended");
-                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                    self.sorry(tr("Windows did not allow it"), &self.st.app_name(&exe));
                 }
                 self.after(Tick::Stats, 0);
             }
@@ -1092,7 +1095,7 @@ impl App {
             }
             Msg::Uninstalled(_, name, Err(e)) => {
                 log::error(format!("uninstalling an app: {e}"));
-                self.say(&format!("{}: {name}", tr("That did not work")), &e)
+                self.sorry(&format!("{}: {name}", tr("That did not work")), &e)
             }
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
@@ -1178,7 +1181,7 @@ impl App {
             }
             Msg::Updated(Err(e)) => {
                 if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
+                    self.sorry(tr("That did not work"), &e);
                 }
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
@@ -1236,17 +1239,22 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.st.pal = Palette::new(dark, accent, cfg.look.tint, cfg.look.least());
     }
-    /// Without transparency in Windows there is nothing to blur.
-    fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
+    /// Without transparency in Windows there is nothing to blur. Glass without blur needs nothing from
+    /// Windows, and whoever chose it wants to see through.
+    fn plain(&self) -> Option<Backdrop> {
+        match self.st.cfg.look.glass {
+            Glass::Clear => Some(Backdrop::Clear),
+            _ if !self.st.look.transparency => Some(Backdrop::Solid),
+            _ => None,
+        }
     }
     pub fn restyle(&mut self) {
-        let solid = self.solid();
+        let plain = self.plain();
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| self.st.cfg.look.glass == Glass::Wallpaper);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let _ = s.restyle(&self.st, self.motion, plain.clone(), wall);
         }
         self.dirty = topic::ALL;
     }
@@ -1536,8 +1544,8 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        let toast = st.toast.as_ref().filter(|t| t.until > now);
-        st.volume_until.is_some_and(|t| t > now) || toast.is_some_and(|t| !full || matches!(t.to, To::Island(_))) || !full && (shot || code)
+        let toast = st.toast.as_ref().filter(|t| t.until > now && st.cfg.alerts.come_out);
+        st.volume_until.is_some_and(|t| t > now) || toast.is_some_and(|t| !full || matches!(t.to, To::Island(_)) && st.cfg.alerts.over_video) || !full && (shot || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1620,6 +1628,9 @@ impl App {
             let start = if what == What::Start { s.start() } else { None };
             start.or_else(|| s.island(island)).or_else(|| s.island(Island::Pill))
         });
+        if what == What::Settings(Page::Alerts) {
+            self.st.senders = notify::senders();
+        }
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -1770,13 +1781,17 @@ impl App {
         self.dirty |= topic::MARKS;
     }
     /// Nobody would see it, or nobody wants to; and what is on the pill now has its time.
-    pub fn not_now(&self) -> bool {
-        self.game || !self.visible || self.quiet() || self.st.toast.is_some()
+    pub fn not_now(&self, n: Notice) -> bool {
+        self.busy() || self.quiet() && !self.st.cfg.alerts.rule(n).always
+    }
+    /// Nobody would see it, or the pill is telling something else.
+    pub fn busy(&self) -> bool {
+        self.game || !self.visible || self.st.toast.is_some()
     }
     /// Say what is due. It is said again tomorrow if nothing happens.
     fn dues(&mut self) {
         let today = self.st.today();
-        if self.not_now() || util::idle_seconds() >= 180 {
+        if self.not_now(Notice::Events) || util::idle_seconds() >= 180 {
             return;
         }
         let new: Vec<usize> = (0..self.st.dues.len()).filter(|i| self.st.dues[*i].speaks(today)).collect();
@@ -1805,7 +1820,7 @@ impl App {
             here: self.visible && util::idle_seconds() < 180,
             video: video && self.visible,
             screen: self.st.screen.total(self.st.today()),
-            quiet: self.not_now(),
+            quiet: self.not_now(Notice::Wellness),
         };
         let new = self.st.well.pass(now);
         if let Some(k) = new.first() {
@@ -1820,7 +1835,13 @@ impl App {
     }
     /// A message that leads to the panel of an island.
     pub fn say_from(&mut self, title: &str, body: &str, i: Island) {
-        self.remark(title, body, To::Island(i));
+        let n = match i {
+            Island::Wellness => Notice::Wellness,
+            Island::Events => Notice::Events,
+            Island::Twitch | Island::Youtube => Notice::Live,
+            _ => Notice::Services,
+        };
+        self.remark(n, title, body, To::Island(i));
     }
     fn look_for_camera(&mut self) {
         let there = os::camera::state();
@@ -1896,7 +1917,7 @@ impl App {
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
-                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
+                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id)).cloned().collect();
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }
@@ -1905,7 +1926,7 @@ impl App {
         self.dirty |= topic::NOTES;
     }
     pub fn quiet(&self) -> bool {
-        self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+        self.st.quiet()
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
@@ -1923,13 +1944,17 @@ impl App {
             return;
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        if self.st.cfg.alerts.codes {
+        if self.st.cfg.alerts.codes && !self.st.cfg.alerts.muted.contains(&n.aumid) {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.expire_codes();
                 // It waits among what was copied.
-                if self.st.cfg.alerts.do_not_disturb {
+                let r = self.st.cfg.alerts.rule(Notice::Codes).now(self.quiet());
+                if r.sound {
+                    self.chime();
+                }
+                if !r.pop {
                     return;
                 }
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
@@ -1937,10 +1962,41 @@ impl App {
                 return;
             }
         }
-        if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+        self.tell_of(Notice::Programs, Toast { note: self.st.discreet(n), until: Instant::now() + secs, to: To::Sender });
+    }
+    /// Every message goes through here: it shows and sounds as its rule says.
+    fn tell_of(&mut self, n: Notice, t: Toast) -> bool {
+        let words = format!("{} {}", t.note.title, t.note.body);
+        let own = t.note.aumid.is_empty();
+        let r = self.st.tell(n, t);
+        // A timer is set to be heard, also in a game.
+        if r.sound && (!self.game || n == Notice::Timer) {
+            self.chime();
+        }
+        if r.pop {
+            if own {
+                crate::uia::announce(self, &words);
+            }
             self.dirty |= topic::NOTES;
         }
+        r.pop
+    }
+    /// The sound of messages. Not while a recording of the journal plays: Windows has only one voice for both.
+    pub fn chime(&mut self) {
+        let a = &self.st.cfg.alerts;
+        if !a.sounds || a.volume <= 0.0 || self.run.hands_off || self.st.journal.playing.is_some() {
+            return;
+        }
+        smooth_platform::voice::chime(a.chime.wav(a.volume));
+    }
+    /// What a message is like with these settings, whatever the rules say.
+    pub fn try_alert(&mut self) {
+        let mut t = self.own(tr("This is a notification"), tr("It looks and sounds like this"), To::Sender);
+        (t.note.app, t.note.aumid) = (smooth_core::APP.into(), smooth_core::APP.into());
+        t.note = self.st.discreet(t.note);
+        self.st.toast = Some(t);
+        self.chime();
+        self.dirty |= topic::NOTES;
     }
     /// Let go of login codes that are too old, and come back when the next one is.
     fn expire_codes(&mut self) {
@@ -1958,16 +2014,23 @@ impl App {
     }
     /// The answer to something the user has just done. Everything else goes through `remark`.
     pub fn say(&mut self, title: &str, body: &str) {
-        self.st.toast = Some(self.own(title, body, To::Sender));
-        crate::uia::announce(self, &format!("{title} {body}"));
-        self.dirty |= topic::NOTES;
+        self.answer(Notice::Done, title, body);
     }
-    /// A message of our own that nobody asked for. There is none while the user wants quiet.
-    pub fn remark(&mut self, title: &str, body: &str, to: To) {
-        if self.st.unasked(self.own(title, body, to)) {
-            crate::uia::announce(self, &format!("{title} {body}"));
-            self.dirty |= topic::NOTES;
+    /// The same when it did not work.
+    pub fn sorry(&mut self, title: &str, body: &str) {
+        self.answer(Notice::Trouble, title, body);
+    }
+    fn answer(&mut self, n: Notice, title: &str, body: &str) {
+        let mut t = self.own(title, body, To::Sender);
+        // "Copied" is read at a glance.
+        if title.chars().count() + body.chars().count() <= GLANCE {
+            t.until = t.until.min(Instant::now() + Duration::from_secs(3));
         }
+        self.tell_of(n, t);
+    }
+    /// A message of our own that nobody asked for.
+    pub fn remark(&mut self, n: Notice, title: &str, body: &str, to: To) {
+        self.tell_of(n, self.own(title, body, to));
     }
     fn tray(&mut self, e: tray::Event) {
         match e {
@@ -1985,10 +2048,8 @@ impl App {
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
-                if !self.st.cfg.alerts.muted.contains(&id) {
-                    let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None });
-                }
+                let app = self.st.app_name(&id);
+                self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None });
             }
         }
     }
@@ -2006,16 +2067,19 @@ impl App {
                 }
             }
         }
-        if self.st.cfg.ai.warn && !self.quiet() {
+        if self.st.cfg.ai.warn {
             for (name, t, w) in news {
                 let what = crate::views::widgets::window_name(&w);
                 let limit = |used| crate::views::bar::limit(&self.st.cfg.ai, used);
                 match t {
-                    Turn::NearlyOut if w.resets_at > now => {
-                        self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}, {} {}", limit(w.used), tr("resets in"), smooth_core::date::span(w.resets_at - now)))
-                    }
-                    Turn::NearlyOut => self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}", limit(w.used))),
-                    Turn::Fresh => self.say(&format!("{name}: {}", tr("limit is back")), &what),
+                    Turn::NearlyOut if w.resets_at > now => self.remark(
+                        Notice::Limits,
+                        &format!("{name}: {}", tr("limit nearly used up")),
+                        &format!("{what}: {}, {} {}", limit(w.used), tr("resets in"), smooth_core::date::span(w.resets_at - now)),
+                        To::Sender,
+                    ),
+                    Turn::NearlyOut => self.remark(Notice::Limits, &format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}", limit(w.used)), To::Sender),
+                    Turn::Fresh => self.remark(Notice::Limits, &format!("{name}: {}", tr("limit is back")), &what, To::Sender),
                 }
             }
         }
@@ -2030,13 +2094,14 @@ impl App {
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
         let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
         let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
-        if looking || self.quiet() {
+        if looking {
             return;
         }
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        self.say(&a.title, &body);
-        if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
+        let mut t = self.own(&a.title, &body, To::Thread(a.id));
+        (t.note.app, t.note.aumid) = ("T3 Code".into(), app);
+        if self.tell_of(Notice::Agents, t) {
+            crate::uia::announce(self, &format!("{} {body}", a.title));
         }
     }
     // New versions.
@@ -2074,10 +2139,7 @@ impl App {
     fn say_update(&mut self, title: &str, body: &str) {
         let mut t = self.own(title, body, if UPDATES { To::Update } else { To::Sender });
         t.until += Duration::from_secs(6);
-        if self.st.unasked(t) {
-            crate::uia::announce(self, &format!("{title} {body}"));
-            self.dirty |= topic::NOTES;
-        }
+        self.tell_of(Notice::Updates, t);
     }
     pub fn look_for_update(&mut self) {
         if UPDATES && !self.st.update.busy() {
@@ -2107,7 +2169,7 @@ impl App {
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
         let looking = asked || matches!(self.panel(), Some(What::Update));
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
+        if (looking || (!self.quiet() || self.st.cfg.alerts.rule(Notice::Updates).always) && !self.game) && self.memory.tell(v) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
             if looking {
                 return;
@@ -2125,11 +2187,8 @@ impl App {
 
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
-        unsafe {
-            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
-        }
         let len = smooth_core::date::exact(t.total);
-        self.remark(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len, To::Sender);
+        self.remark(Notice::Timer, if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len, To::Sender);
         self.dirty |= topic::TIMER;
     }
 
@@ -2192,6 +2251,9 @@ impl App {
         }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
+        }
+        if was.alerts.chime != now.alerts.chime || now.alerts.sounds && !was.alerts.sounds {
+            self.chime();
         }
         if now.alerts.do_not_disturb && !was.alerts.do_not_disturb {
             self.st.be_quiet();

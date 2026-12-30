@@ -212,7 +212,7 @@ impl App {
             }
             self.after(Tick::Windows, 200);
         } else {
-            self.say(tr("This window stays where it is"), tr("It runs as administrator, so Windows does not let others move it."));
+            self.sorry(tr("This window stays where it is"), tr("It runs as administrator, so Windows does not let others move it."));
         }
     }
 
@@ -563,12 +563,16 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
-            Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::Chime => self.set(|c| c.alerts.volume = v),
+            Slide::Tint => self.set(|c| c.look.tint = 0.02 + 0.98 * v),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
         if *s == Slide::Rub {
             self.st.pet.hand = None;
+        }
+        if *s == Slide::Chime {
+            self.chime();
         }
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {

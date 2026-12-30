@@ -120,7 +120,7 @@ fn typed_text() {
     let text = toml_of(&config::Config::default());
     feed(&[&text], |t| {
         let c = config::Config::parse(t);
-        assert!(c.bar.order.contains(&config::Island::Apps) && (0.3..=0.95).contains(&c.look.tint));
+        assert!(c.bar.order.contains(&config::Island::Apps) && (0.02..=1.0).contains(&c.look.tint));
     });
 }
 

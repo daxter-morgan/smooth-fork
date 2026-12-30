@@ -19,6 +19,7 @@ pub mod ink;
 pub mod islands;
 pub mod journal;
 pub mod layout;
+pub mod notice;
 pub mod pet;
 pub mod psyche;
 pub mod quickadd;

@@ -132,8 +132,9 @@ pub struct Palette {
     pub line: Color,
     pub accent: Color,
     pub on_accent: Color,
-    /// Glass tint, top and bottom.
+    /// Glass tint, top and bottom: of the bar, and of panels, which have more to read on them.
     pub tint: (Color, Color),
+    pub panel: (Color, Color),
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
@@ -143,13 +144,17 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
-        let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.3, 0.95);
+    /// `strength`: from 0, clear, to 1, opaque. Panels never go below `least`.
+    pub fn new(dark: bool, accent: Color, strength: f32, least: f32) -> Self {
+        let (h, s, _) = accent.hsl();
+        // A grey accent makes grey glass.
+        let s = (s * 1.6).min(1.0);
+        let strength = strength.clamp(0.0, 1.0);
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         if dark {
-            let base = Color::from_hsl(h, 0.16, 0.075);
-            let deep = Color::from_hsl(h, 0.20, 0.055);
+            let base = Color::from_hsl(h, 0.46 * s, 0.155);
+            let deep = Color::from_hsl(h, 0.50 * s, 0.105);
+            let glass = |a: f32| (base.alpha(a), deep.alpha((a * 1.1).min(1.0)));
             Self {
                 dark,
                 text: rgb(0xf6f6f8),
@@ -163,17 +168,19 @@ impl Palette {
                 line: Color::WHITE.alpha(0.09),
                 accent,
                 on_accent,
-                tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
-                solid: Color::from_hsl(h, 0.10, 0.09),
-                rim: Color::WHITE.alpha(0.16),
+                tint: glass(strength),
+                panel: glass(strength.max(least)),
+                solid: Color::from_hsl(h, 0.42 * s, 0.13),
+                rim: Color::WHITE.mix(accent, 0.6).alpha(0.30),
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
             }
         } else {
             // White glass needs more body than black, or a dark wallpaper makes it look dirty.
-            let strength = 1.0 - (1.0 - strength) * 0.62;
-            let base = Color::from_hsl(h, 0.30, 0.97);
+            let base = Color::from_hsl(h, 0.60 * s, 0.95);
+            let deep = Color::from_hsl(h, 0.60 * s, 0.91);
+            let glass = |a: f32| (base.alpha(a.sqrt()), deep.alpha((a.sqrt() * 1.06).min(1.0)));
             let mut accent = accent;
             while accent.contrast(Color::WHITE) < 4.5 {
                 accent = accent.mix(Color::BLACK, 0.06);
@@ -191,14 +198,23 @@ impl Palette {
                 line: Color::BLACK.alpha(0.08),
                 accent,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
-                solid: Color::from_hsl(h, 0.16, 0.95),
-                rim: Color::WHITE.alpha(0.7),
+                tint: glass(strength),
+                panel: glass(strength.max(least)),
+                solid: Color::from_hsl(h, 0.45 * s, 0.94),
+                rim: Color::WHITE.mix(accent, 0.45).alpha(0.7),
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
                 bad: rgb(0xdc2626),
             }
         }
+    }
+    /// Icons, arrows and the like: quieter than the accent itself, and still of its colour.
+    pub fn sign(&self) -> Color {
+        self.text.mix(self.accent, 0.62).alpha(0.9)
+    }
+    /// The lines between the parts of an island.
+    pub fn divider(&self) -> Color {
+        self.accent.alpha(0.6)
     }
 }
 
@@ -224,11 +240,26 @@ mod tests {
         assert_eq!(accent(&[]), None);
     }
     #[test]
+    fn glass_goes_from_clear_to_opaque() {
+        for dark in [true, false] {
+            let at = |v| Palette::new(dark, rgb(0xfb7185), v, 0.8);
+            let (clear, full) = (at(0.02), at(1.0));
+            assert!(clear.tint.0.a < 0.15 && clear.tint.1.a < 0.16, "{:?}", clear.tint);
+            assert_eq!((full.tint.0.a, full.tint.1.a), (1.0, 1.0));
+            assert!(clear.panel.0.a >= 0.8, "panels stay readable");
+            let all: Vec<_> = (0..=20).map(|v| at(v as f32 / 20.0).tint.0.a).collect();
+            assert!(all.windows(2).all(|w| w[0] < w[1]), "{all:?}");
+        }
+    }
+    #[test]
     fn text_is_readable_on_every_accent() {
         for h in (0..360).step_by(15) {
             for dark in [true, false] {
-                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7);
+                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7, 0.8);
                 assert!(p.text.contrast(p.solid) > 7.0);
+                for c in [p.tint.0, p.tint.1] {
+                    assert!(p.text.contrast(c.alpha(1.0)) > 7.0, "hue {h} dark {dark}");
+                }
                 assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
             }
         }

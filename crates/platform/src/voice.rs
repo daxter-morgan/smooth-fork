@@ -137,6 +137,16 @@ pub fn play(path: Option<&Path>) -> bool {
     }
 }
 
+/// A short sound of our own. It takes the place of the one before.
+pub fn chime(wav: Vec<u8>) -> bool {
+    // Windows reads it while it plays, so it stays until the next one.
+    static NOW: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(vec![]);
+    let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
+    play(None);
+    *now = wav;
+    unsafe { PlaySoundW(PCWSTR(now.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) }.as_bool()
+}
+
 /// A sound that is in memory for good, as a WAV file.
 pub fn play_now(wav: &'static [u8]) -> bool {
     unsafe { PlaySoundW(PCWSTR(wav.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) }.as_bool()

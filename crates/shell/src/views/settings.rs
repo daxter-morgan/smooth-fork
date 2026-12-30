@@ -6,6 +6,7 @@ use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
+use smooth_core::notice::{Chime, Notice, Rule};
 use smooth_core::release::{Version, UPDATES};
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
@@ -139,6 +140,36 @@ impl List<'_, '_, '_> {
                     (s.detail, s.tip) = (title.into(), Some(l.into()));
                 }
                 None => self.ui.p.icon(glyph, r, 15.0, self.ui.c.track),
+            }
+        }
+    }
+    /// Small switches next to each other, each with its icon. Pointed at, they say what they do.
+    fn chips(&mut self, title: &str, items: &[(char, &'static str, bool, Act)]) {
+        let Some(mut q) = self.row(title, "", 46.0 * items.len() as f32) else { return };
+        let c = self.ui.c;
+        for (glyph, what, on, act) in items.iter().rev() {
+            let r = q.cut_right(40.0).center(40.0, 30.0);
+            q.cut_right(6.0);
+            self.ui.p.fill(r, 10.0, if *on { c.accent } else { c.track });
+            self.ui.p.icon(*glyph, r, 14.0, if *on { c.on_accent } else { c.dim });
+            let s = self.ui.spot(r, what, 10.0, act.clone());
+            (s.role, s.detail, s.tip) = (Role::Toggle(*on), title.into(), Some(format!("{what}: {}", if *on { tr("on") } else { tr("off") })));
+        }
+    }
+    /// A value with a button on either side.
+    fn steps(&mut self, title: &str, value: &str, less: Act, more: Act) {
+        let Some(mut q) = self.row(title, "", 150.0) else { return };
+        for (glyph, l, act) in [(g::ADD, tr("Later"), Some(more)), (' ', "", None), (g::MINUS, tr("Earlier"), Some(less))] {
+            match act {
+                Some(act) => {
+                    let r = q.cut_right(32.0).center(32.0, 30.0);
+                    self.ui.p.fill(r, 10.0, self.ui.c.track);
+                    self.ui.icon_button(r, glyph, l, act).detail = title.into();
+                }
+                None => {
+                    let r = q.cut_right(84.0);
+                    self.ui.center(value, r, 13.5, 600, self.ui.c.text);
+                }
             }
         }
     }
@@ -302,11 +333,14 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
-                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
+                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("No blur") => Glass::Clear),
             );
-            if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
+            if let Some(q) = l.row(tr("Tint"), tr("From nearly clear to opaque"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+                l.ui.slider(r, (cfg.look.tint - 0.02) / 0.98, None, tr("Tint"), Slide::Tint);
+            }
+            if !st.look.transparency && cfg.look.glass != Glass::Clear {
+                l.note(tr("Transparency effects are switched off in Windows, so only “No blur” lets anything through here."));
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
@@ -473,12 +507,58 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }
         Page::Alerts => {
-            l.section(tr("Notifications"));
-            l.toggle(tr("Do not disturb"), tr("Nothing pops up on the bar. New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
-            l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
-            l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
-            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            let a = &cfg.alerts;
+            l.section(tr("Quiet"));
+            l.toggle(tr("Do not disturb"), tr("Only what you allowed below still shows. The rest waits quietly in the home panel"), a.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Quiet hours"), tr("The same every day by itself"), a.hours, |c| c.alerts.hours ^= true);
+            if a.hours {
+                for (name, at, end) in [(tr("They begin"), a.from, false), (tr("They end"), a.to, true)] {
+                    let step = |by: u16| {
+                        Act::Set(Rc::new(move |c: &mut Config| {
+                            let t = if end { &mut c.alerts.to } else { &mut c.alerts.from };
+                            *t = (*t + by) % 1440;
+                        }))
+                    };
+                    l.steps(name, &st.clock(at.into()), step(1440 - 30), step(30));
+                }
+            }
+            l.section(tr("What may speak up"));
+            l.note(tr("For each: show it on the bar, play a sound, and do so even when it is quiet."));
+            for n in Notice::ALL {
+                if n == Notice::Agents && st.found.t3.is_none() {
+                    continue;
+                }
+                let r = a.rule(n);
+                let flip = |f: fn(&mut Rule)| Act::Set(Rc::new(move |c: &mut Config| c.alerts.change(n, f)));
+                l.chips(
+                    notice(n),
+                    &[
+                        (g::BELL, tr("Show"), r.pop, flip(|r| r.pop ^= true)),
+                        (if r.sound { g::VOLUME[2] } else { g::MUTE }, tr("Sound"), r.sound, flip(|r| r.sound ^= true)),
+                        (g::MOON, tr("Even when it is quiet"), r.always, flip(|r| r.always ^= true)),
+                    ],
+                );
+            }
+            l.toggle(tr("Pets may talk"), "", cfg.pet.talk, |c| c.pet.talk ^= true);
+            l.section(tr("Sound"));
+            l.toggle(tr("Sounds"), tr("Off: nothing here ever makes a sound"), a.sounds, |c| c.alerts.sounds ^= true);
+            if a.sounds {
+                l.pick(tr("Which one"), "", picks!(a.chime, alerts.chime; tr("Soft") => Chime::Soft, tr("Little bell") => Chime::Bell, tr("Drops") => Chime::Drop, tr("Tick") => Chime::Tick));
+                if let Some(q) = l.row(tr("Volume"), "", 230.0) {
+                    l.ui.slider(rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0), a.volume, None, tr("Volume"), Slide::Chime);
+                }
+            }
+            l.section(tr("How they show"));
+            l.pick(tr("For how long"), "", picks!(a.seconds, alerts.seconds; "3 s" => 3, "6 s" => 6, "10 s" => 10, "20 s" => 20, "1 min" => 60));
+            l.toggle(tr("Show what messages say"), tr("Off: only which program they are from"), a.words, |c| c.alerts.words ^= true);
+            l.toggle(tr("Programs that call light up"), tr("Their place on the bar takes your colour"), a.glow, |c| c.alerts.glow ^= true);
+            l.toggle(tr("Come out for messages"), tr("When the bar is hidden, the main island appears to tell them"), a.come_out, |c| c.alerts.come_out ^= true);
+            if a.come_out {
+                l.toggle(tr("Reminders over full screen"), tr("Wellness, events and channels also over a video"), a.over_video, |c| c.alerts.over_video ^= true);
+            }
+            l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), a.codes, |c| c.alerts.codes ^= true);
+            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), a.shots, |c| c.alerts.shots ^= true);
+            l.button(tr("Try it"), tr("One like this, whatever the switches above say"), tr("Show one"), Act::TryAlert);
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
@@ -486,14 +566,27 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
             l.section(tr("From other programs"));
-            for id in &cfg.alerts.muted {
-                let k = id.clone();
-                l.button(&st.app_name(id), tr("Muted"), tr("Unmute"), Act::Set(Rc::new(move |c| c.alerts.muted.retain(|x| *x != k))));
+            for id in senders(st) {
+                let (shows, sounds) = (!a.muted.contains(&id), !a.silent.contains(&id));
+                let flip = |of: fn(&mut Config) -> &mut Vec<String>| {
+                    let id = id.clone();
+                    Act::Set(Rc::new(move |c: &mut Config| {
+                        let v = of(c);
+                        match v.iter().position(|x| *x == id) {
+                            Some(i) => drop(v.remove(i)),
+                            None => v.push(id.clone()),
+                        }
+                    }))
+                };
+                let sound = sounds && a.rule(Notice::Programs).sound;
+                let chips = [(g::BELL, tr("Show"), shows, flip(|c| &mut c.alerts.muted)), (if sound { g::VOLUME[2] } else { g::MUTE }, tr("Sound"), sound, flip(|c| &mut c.alerts.silent))];
+                // Without sounds for programs there is nothing to choose for one.
+                l.chips(&st.app_name(&id), if a.rule(Notice::Programs).sound { &chips } else { &chips[..1] });
             }
             if st.notes_denied {
                 l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
             }
-            l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            l.button(tr("Windows shows its own banners too"), tr("With sounds of their own. You can switch both off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
@@ -744,6 +837,32 @@ fn formats(l: &mut List) {
             s.tip = Some(if f.is_empty() { tr("The date is as long as the view of the island says").into() } else { f.to_string() });
         }
     }
+}
+
+fn notice(n: Notice) -> &'static str {
+    match n {
+        Notice::Programs => tr("Other programs"),
+        Notice::Codes => tr("Login codes"),
+        Notice::Done => tr("Answers such as “Copied”"),
+        Notice::Trouble => tr("When something did not work"),
+        Notice::Timer => tr("Timer"),
+        Notice::Events => tr("Events"),
+        Notice::Wellness => tr("Wellness"),
+        Notice::Live => tr("Live channels and new videos"),
+        Notice::Services => tr("VPN and Docker"),
+        Notice::Limits => tr("AI limits"),
+        Notice::Agents => tr("Agents"),
+        Notice::Updates => tr("New versions of Smooth"),
+    }
+}
+/// Programs with a rule of their own, those that have a message waiting, and the others that ever sent one.
+fn senders(st: &State) -> Vec<String> {
+    let a = &st.cfg.alerts;
+    let known = st.senders.iter().filter(|s| st.app(s).is_some());
+    let mut all: Vec<String> = a.muted.iter().chain(&a.silent).chain(st.notes.iter().map(|n| &n.aumid)).chain(known).filter(|s| !s.is_empty()).cloned().collect();
+    all.sort_by_cached_key(|s| (st.app_name(s).to_lowercase(), s.clone()));
+    all.dedup();
+    all
 }
 
 fn accent(l: &mut List) {

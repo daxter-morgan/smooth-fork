@@ -309,7 +309,7 @@ impl App {
                     self.gifs_done();
                     self.say(tr("Copied"), &g.title);
                 } else {
-                    self.say(tr("That did not work"), &g.title);
+                    self.sorry(tr("That did not work"), &g.title);
                 }
             }
             (Here::Bytes(bytes), Aim::Again(id)) => {
@@ -333,7 +333,7 @@ impl App {
             }
             // It may be the network, which is asked again.
             (Here::Failed, Aim::Again(_)) => {}
-            (Here::Failed, _) => self.say(tr("That did not work"), tr("The picture could not be fetched")),
+            (Here::Failed, _) => self.sorry(tr("That did not work"), tr("The picture could not be fetched")),
         }
     }
     /// The panel has done its duty, unless something else was opened in the meantime.
@@ -374,7 +374,7 @@ impl App {
             Event::Fixed(id) => _ = self.st.gifs.moving.remove(&id),
             Event::Failed(id) => {
                 self.hide_gif(id);
-                self.say(tr("That did not work"), tr("This picture cannot be shown"));
+                self.sorry(tr("That did not work"), tr("This picture cannot be shown"));
             }
         }
         self.dirty |= topic::GIFS;

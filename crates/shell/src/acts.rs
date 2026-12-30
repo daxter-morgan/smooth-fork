@@ -115,12 +115,12 @@ impl App {
                 pids.dedup();
                 let failed = pids.into_iter().filter(|p| !wins::end_task(*p)).count();
                 if failed > 0 {
-                    self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
+                    self.sorry(tr("Windows did not allow it"), &self.st.app_name(&id));
                 }
             }
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
-                    self.say(tr("Windows did not allow it"), "");
+                    self.sorry(tr("Windows did not allow it"), "");
                 }
             }
             Act::QuitProgram(exe) => {
@@ -319,6 +319,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Format(f));
             }
             Act::Box(what) => self.boxes(what),
+            Act::TryAlert => self.try_alert(),
             Act::FoldPins => {
                 self.set(|c| c.bar.fold_pins ^= true);
                 self.windows();
@@ -451,7 +452,7 @@ impl App {
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     log::error(format!("starting with Windows: {e}"));
-                    self.say(tr("That did not work"), &e.message());
+                    self.sorry(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
@@ -461,7 +462,7 @@ impl App {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
                     Err(e) => {
                         log::error("connecting Claude Code did not work");
-                        self.say(tr("That did not work"), &e)
+                        self.sorry(tr("That did not work"), &e)
                     }
                 }
                 self.st.claude_ready = crate::install::claude_ready();
@@ -677,7 +678,7 @@ impl App {
             Field::Calendar => {
                 let url = text.replacen("webcal://", "https://", 1);
                 if url.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
+                    self.sorry(tr("Only addresses that start with https:// work"), "");
                 } else if url.starts_with("https://") {
                     clear(self);
                     self.set_field(None);
@@ -692,7 +693,7 @@ impl App {
                 // Explorer copies paths in quotes.
                 let from = text.trim().trim_matches('"').to_string();
                 if from.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
+                    self.sorry(tr("Only addresses that start with https:// work"), "");
                 } else if from.starts_with("https://") || std::path::Path::new(&from).is_file() {
                     clear(self);
                     self.set_field(None);
@@ -702,7 +703,7 @@ impl App {
                         }
                     });
                 } else if !from.is_empty() {
-                    self.say(tr("There is no such file"), &from);
+                    self.sorry(tr("There is no such file"), &from);
                 }
             }
             Field::Name | Field::Font | Field::Github | Field::Folder | Field::Deck | Field::Format | Field::TwitchId | Field::Box(_) => self.set_field(None),
